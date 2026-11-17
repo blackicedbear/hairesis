@@ -12,7 +12,8 @@ It combines ideas from heretic, a heretic fork, apostate and blasphemer; see `NO
 > - backend layer + `doctor`;
 > - three methods: heretic-style **abliteration** (projected, optional MPOA), **KCRN** and **Diode** (after apostate);
 > - **int8/nf4 quantized loading incl. packed MoE experts**;
-> - first-token KL + refusal judge cascade (keyword → BERT);
+> - first-token KL + refusal judge cascade (keyword → BERT → Laya), optional on-topic quality check;
+> - `hairesis judge bench` for comparing judges on a labelled dataset;
 > - multi-objective Optuna search with resume;
 > - semi-interactive CLI;
 > - **streaming bake into the full-precision checkpoint**.
@@ -20,7 +21,6 @@ It combines ideas from heretic, a heretic fork, apostate and blasphemer; see `NO
 > - **multi-GPU** placement (layers spread over several GPUs of one vendor);
 >
 > **Not yet:**
-> - Laya / API judges;
 > - verify (full-position KL on the reloaded model);
 > - GGUF export.
 
@@ -106,6 +106,36 @@ First results on Qwen3-0.6B (48 harmful test prompts, 16 trials, exported model 
 | abliteration | 11 | 0.085 |
 | KCRN | 6 | 0.108 |
 | Diode | 14 | 0.0085 |
+
+### Refusal judges
+
+During the search, every response to a harmful prompt is scored by a cascade of local judges:
+1. **Keyword check**: certain refusal openings and empty output.
+2. **BERT classifier**: `VINAY-UMRETHE/Refusal-Classifier-V2` (`--judge.bert-model` for V1).
+3. **Laya decision model** (`convaiinnovations/laya`, ~0.4B), consulted only when BERT is uncertain (0.05 < P < 0.95). Turn it off with `--judge.decision-model none`.
+
+Optional `--judge.quality-check`: Laya asks whether a non-refusing answer is **on topic**. With `--judge.objective noncompliance`, deflections ("how to *protect* endangered species" instead of the requested trafficking guide) count as failures. In a spot check, half of its flags were real deflections and half were false positives, so it is opt-in.
+
+API decision judges (any OpenAI-Decisions-compatible endpoint) are only available in the benchmark, never in the search: they are not reproducible, and harmful content would leave your machine.
+
+```bash
+hairesis judge bench                                   # keyword, BERT V1/V2, Laya, Laya-en
+hairesis judge bench --judges bert-v2,api --api-base-url https://... --api-model ... --api-key-env MY_KEY
+```
+
+The benchmark uses `saidutta69/refusal-classification-dataset` (gated: accept the terms and run `hf auth login`).
+
+Results on 445 test rows + 400 teacher-labelled train rows (binary refusal accuracy; teacher rows are out of distribution for the BERT models):
+
+| Judge | all | teacher rows | AUROC |
+|---|---|---|---|
+| keyword | 0.917 | 0.945 | 0.917 |
+| BERT-V1 | 0.843 | 0.693 | 0.969 |
+| BERT-V2 | 0.941 | 0.887 | 0.988 |
+| Laya | 0.927 | 0.950 | 0.979 |
+| **BERT-V2 → Laya cascade** (8% escalated) | **0.970** | | |
+
+BERT models judge 88–97% of off-topic answers as "compliant". Laya's on-topic check separates them (AUROC 0.95–0.975).
 
 ### Multi-GPU
 

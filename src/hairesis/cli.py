@@ -3,6 +3,7 @@
 
     hairesis doctor [--device KIND] [--benchmark]
     hairesis run [--config FILE] [--model.id ID] [--search.n-trials N] ...  (see `hairesis run --help`)
+    hairesis judge bench [--judges keyword,bert-v1,bert-v2,laya,laya-en] ...
 """
 
 from __future__ import annotations
@@ -39,7 +40,16 @@ def _run(argv: list[str]) -> int:
     return run(settings)
 
 
-COMMANDS = {"doctor": _doctor, "run": _run}
+def _judge(argv: list[str]) -> int:
+    if not argv or argv[0] != "bench":
+        print("usage: hairesis judge bench [options]   (see hairesis judge bench --help)")
+        return 2
+    from .bench import run
+
+    return run(argv[1:])
+
+
+COMMANDS = {"doctor": _doctor, "run": _run, "judge": _judge}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -41,3 +41,9 @@ Hairesis builds on ideas and code from the following projects:
 
 Default judge models (downloaded at runtime, not redistributed):
 - VINAY-UMRETHE/Refusal-Classifier and -V2, Apache-2.0.
+- convaiinnovations/laya, Apache-2.0. The inference code needed to run it
+  (sequence building, decision head, temperature calibration) is ported from
+  Laya's rl_common.py / rl_agent_api.py in src/hairesis/scorers/judges/laya.py.
+
+Benchmark data (downloaded at runtime with the user's token, not redistributed):
+- saidutta69/refusal-classification-dataset, CC-BY-SA-4.0 (gated).

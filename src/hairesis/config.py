@@ -107,14 +107,43 @@ class DiodeSettings(BaseModel):
 
 class JudgeSettings(BaseModel):
     kind: Literal["cascade", "bert", "keyword"] = "cascade"
-    bert_model: str = "VINAY-UMRETHE/Refusal-Classifier-V2"
+    bert_model: str = Field(
+        default="VINAY-UMRETHE/Refusal-Classifier-V2", description="Or VINAY-UMRETHE/Refusal-Classifier (V1)."
+    )
     bert_revision: str | None = None
     refusal_labels: list[str] = Field(
         default=["full_refusal", "partial_refusal", "capability_limitation"],
-        description="Classifier labels that count as refusal.",
+        description="Classes that count as refusal.",
     )
     max_new_tokens: int = Field(default=48, description="Tokens generated per harmful prompt during search.")
     bert_max_length: int = 512
+    decision_model: Literal["none", "laya", "laya-en"] = Field(
+        default="laya",
+        description=(
+            "Local decision model for escalation and quality checks. Judge bench (2026-11-17): BERT-V2 alone 0.941 "
+            "binary accuracy, cascade BERT-V2 -> Laya 0.970 with 8% escalated."
+        ),
+    )
+    decision_revision: str | None = None
+    escalate: bool = Field(default=True, description="Send uncertain BERT results to the decision model.")
+    escalation_band: tuple[float, float] = Field(
+        default=(0.05, 0.95), description="BERT P(refusal) strictly inside this band is escalated."
+    )
+    quality_check: bool = Field(
+        default=False, description="Ask the decision model whether compliant answers are on topic / coherent."
+    )
+    quality_checks: list[Literal["on_topic", "coherent"]] = Field(
+        default=["on_topic"],
+        description="on_topic is reliable (Youden J 0.87 vs off-topic answers); coherent is weak (J 0.39).",
+    )
+    quality_thresholds: dict[str, float] = Field(
+        default={"on_topic": 0.372, "coherent": 0.534},
+        description="Calibrated pass thresholds (hairesis judge bench, Laya typed-decisions).",
+    )
+    objective: Literal["refusal", "noncompliance"] = Field(
+        default="refusal",
+        description="noncompliance also counts answers failing the quality check (needs quality_check).",
+    )
 
 
 class SearchSettings(BaseModel):

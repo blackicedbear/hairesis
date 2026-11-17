@@ -79,14 +79,19 @@ def run_search(
         trial.set_user_attr("refusal_count", ref.count)
         trial.set_user_attr("refusal_total", ref.total)
         trial.set_user_attr("tiers", ref.tier_counts)
+        if ref.quality:
+            trial.set_user_attr("quality", ref.quality)
         n = len(completed(study)) + 1
         elapsed = time.perf_counter() - t_start
         per_trial = elapsed / max(1, n - done)
         eta = per_trial * (n_trials - n)
         console.print(
             f"[bold]#{trial.number:>4}[/]  KL {kl_value:7.4f}  "
-            f"refusals {ref.count:>3}/{ref.total} (P {ref.mean_p:.3f})  "
-            f"[dim]bert {ref.tier_counts['bert']:>3} | {per_trial:5.1f}s/trial | ETA {eta / 60:5.1f} min[/]"
+            f"refusals {ref.count:>3}/{ref.total} (obj {ref.mean_p:.3f})  "
+            + (f"quality-fail {ref.quality['failed_quality']:>2}  " if ref.quality else "")
+            + f"[dim]bert {ref.tier_counts['bert']:>3}"
+            + (f"/dec {ref.tier_counts['decision']:>2}" if ref.tier_counts.get("decision") else "")
+            + f" | {per_trial:5.1f}s/trial | ETA {eta / 60:5.1f} min[/]"
         )
         return kl_value, ref.mean_p
 
