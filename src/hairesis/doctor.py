@@ -48,7 +48,10 @@ def run(device: str | None = None, benchmark: bool = False) -> int:
     table.add_column("Result")
     for name in ("smoke_ok", "bf16", "fp16", "fp64", "sdpa", "linalg_solve", "svd_lowrank"):
         ok = getattr(caps, name)
-        table.add_row(name, "[green]yes[/]" if ok else "[red]no[/]")
+        cell = "[green]yes[/]" if ok else "[red]no[/]"
+        if ok and name in caps.cpu_fallbacks:
+            cell = "[yellow]yes (CPU fallback)[/]"
+        table.add_row(name, cell)
     if caps.matmul_tflops_bf16 is not None:
         table.add_row("bf16 matmul", f"{caps.matmul_tflops_bf16:.1f} TFLOPS")
     table.add_row("weight-only quant", "[green]int8, nf4[/] (built-in, incl. packed MoE experts)")
@@ -58,6 +61,8 @@ def run(device: str | None = None, benchmark: bool = False) -> int:
 
     for name, err in caps.errors.items():
         console.print(f"[dim]{name}: {err}[/]")
+    for name, msg in caps.cpu_fallbacks.items():
+        console.print(f"[yellow]{name}: works, but runs (partly) on the CPU on this backend[/] [dim]({msg})[/]")
     if not caps.fp64 and be.is_accelerator:
         console.print("[dim]No device FP64: fine, Hairesis accumulates in FP64 on the CPU.[/]")
     if not caps.smoke_ok:

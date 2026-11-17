@@ -81,7 +81,8 @@ def _xpu(index: int) -> Backend:
         name=getattr(props, "name", "Intel XPU"),
         device_count=torch.xpu.device_count(),
         runtime=f"XPU driver {getattr(props, 'driver_version', '?')}",
-        arch=str(getattr(props, "architecture", "") or ""),
+        # XPU reports the architecture as an opaque integer code; omit it.
+        arch="" if str(getattr(props, "architecture", "")).isdigit() else str(getattr(props, "architecture", "") or ""),
         # Intel iGPUs report has_fp64=False and share system RAM; discrete Arc
         # cards do not expose an "integrated" flag, so use the device type hint.
         integrated="integrated" in str(getattr(props, "type", "")).lower(),

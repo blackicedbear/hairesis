@@ -9,6 +9,7 @@ gfx target) instead of trusting version numbers.
 from __future__ import annotations
 
 import time
+import warnings
 from dataclasses import dataclass, field
 
 import torch
@@ -28,6 +29,8 @@ class Capabilities:
     svd_lowrank: bool = False
     matmul_tflops_bf16: float | None = None
     errors: dict[str, str] = field(default_factory=dict)
+    # Ops that work but silently run on the CPU on this backend (e.g. QR/SVD on XPU).
+    cpu_fallbacks: dict[str, str] = field(default_factory=dict)
 
     @property
     def preferred_dtype(self) -> torch.dtype:
@@ -39,12 +42,19 @@ class Capabilities:
 
 
 def _try(caps: Capabilities, name: str, fn) -> bool:
-    try:
-        fn()
-        return True
-    except Exception as exc:  # noqa: BLE001 - we want to record anything
-        caps.errors[name] = f"{type(exc).__name__}: {exc}"[:300]
-        return False
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            fn()
+            ok = True
+        except Exception as exc:  # noqa: BLE001 - we want to record anything
+            caps.errors[name] = f"{type(exc).__name__}: {exc}"[:300]
+            ok = False
+    for w in caught:
+        msg = str(w.message)
+        if "fallback" in msg.lower():
+            caps.cpu_fallbacks[name] = msg.split("(Triggered")[0].strip()[:200]
+    return ok
 
 
 def probe(backend: Backend, benchmark: bool = False) -> Capabilities:
