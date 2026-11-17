@@ -73,6 +73,9 @@ class AbliterationSettings(BaseModel):
 
 class KCRNSettings(BaseModel):
     harmful_rank: int = Field(default=16, ge=1, description="Rank of the harmful input-key basis (= delta rank).")
+    min_harmful_rank: int = Field(
+        default=2, ge=1, description="Ill-conditioned writers are retried with half the rank down to this value."
+    )
     preserve_rank: int = Field(default=64, ge=0, description="Rank of the benign key basis that stays untouched.")
     all_positions: bool = Field(default=True, description="Collect keys at all token positions (else last token).")
     max_key_samples: int = Field(default=512, ge=2, description="Reservoir size per dense writer and prompt set.")

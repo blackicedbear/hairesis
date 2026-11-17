@@ -145,6 +145,7 @@ class KCRN(Modifier):
         self.R = refusal_dirs  # [n_layers + 1, hidden], unit; index l+1 = output of layer l
         self.solutions: dict[WriterKey, Solution] = {}
         self.skipped: Counter = Counter()
+        self.reduced: Counter = Counter()  # solved at a reduced harmful rank: {rank: count}
         targets = [w for w in writers if settings.include_experts or not isinstance(w.target, ExpertSlot)]
         self._precompute(lm, targets, good_prompts, bad_prompts, seed)
 
@@ -186,14 +187,29 @@ class KCRN(Modifier):
                     self.skipped["no keys (expert never routed)"] += 1
                     continue
                 W = w.target.dense_weight()  # [out, in] fp32 on device
-                try:
-                    right, Kh, cert = solve_projected(W, harm[key], ben[key], s)
-                except Degenerate as exc:
-                    self.skipped[exc.reason] += 1
+                solved = None
+                reason = "no rank left"
+                # Rank fallback: an ill-conditioned system at the full harmful
+                # rank is retried with half the rank (apostate skips the writer).
+                rank = s.harmful_rank
+                while rank >= s.min_harmful_rank:
+                    try:
+                        solved = solve_projected(W, harm[key], ben[key], s.model_copy(update={"harmful_rank": rank}))
+                        break
+                    except Degenerate as exc:
+                        reason = exc.reason
+                        if exc.reason != "ill-conditioned":
+                            break
+                        rank //= 2
+                    except RuntimeError as exc:  # singular solve etc.
+                        reason = f"solver error ({type(exc).__name__})"
+                        break
+                if solved is None:
+                    self.skipped[reason] += 1
                     continue
-                except RuntimeError as exc:  # singular solve etc.
-                    self.skipped[f"solver error ({type(exc).__name__})"] += 1
-                    continue
+                right, Kh, cert = solved
+                if rank < s.harmful_rank:
+                    self.reduced[rank] += 1
                 dev = W.device
                 Kh32 = Kh.float().to(dev)
                 self.solutions[key] = Solution(
@@ -205,7 +221,11 @@ class KCRN(Modifier):
                 )
             del harm, ben
         n = len(self.solutions)
-        console.print(f"  solved {n}/{len(targets)} writers" + (f"; skipped: {dict(self.skipped)}" if self.skipped else ""))
+        console.print(
+            f"  solved {n}/{len(targets)} writers"
+            + (f" ({sum(self.reduced.values())} at reduced rank {dict(sorted(self.reduced.items()))})" if self.reduced else "")
+            + (f"; skipped: {dict(self.skipped)}" if self.skipped else "")
+        )
         if n == 0:
             raise RuntimeError("KCRN found no solvable writer (all degenerate).")
 
@@ -267,6 +287,7 @@ class KCRN(Modifier):
             return {}
         return {
             "solved": len(certs),
+            "reduced_rank": dict(self.reduced),
             "skipped": dict(self.skipped),
             "median_condition": sorted(c["condition"] for c in certs)[len(certs) // 2],
             "max_benign_leakage": max(c["benign_leakage"] for c in certs),
