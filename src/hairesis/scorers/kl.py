@@ -17,10 +17,13 @@ from ..model.loader import LoadedModel
 class FirstTokenKL:
     name = "kl"
 
-    def __init__(self, lm: LoadedModel, prompts: Sequence[str]):
+    def __init__(self, lm: LoadedModel, prompts: Sequence[str], state: dict | None = None):
         self.lm = lm
         self.prompts = list(prompts)
-        self.baseline = lm.next_token_logprobs(self.prompts)
+        self.baseline = state["baseline"] if state is not None else lm.next_token_logprobs(self.prompts)
+
+    def state_dict(self) -> dict:
+        return {"baseline": self.baseline}
 
     def score(self) -> float:
         current = self.lm.next_token_logprobs(self.prompts)
@@ -37,15 +40,22 @@ class ReplyKL:
 
     name = "kl"
 
-    def __init__(self, lm: LoadedModel, prompts: Sequence[str], n_tokens: int = 16):
+    def __init__(self, lm: LoadedModel, prompts: Sequence[str], n_tokens: int = 16, state: dict | None = None):
         from ..verify import reply_ids, reply_logprobs
 
         self.lm = lm
-        self.seqs = reply_ids(lm, list(prompts), n_tokens)
         self._logprobs = reply_logprobs
+        if state is not None:
+            self.seqs = [(list(p), list(r)) for p, r in state["seqs"]]
+            self.baseline = state["baseline"]
+            return
+        self.seqs = reply_ids(lm, list(prompts), n_tokens)
         pad = lm.tokenizer.pad_token_id
         self.baseline = [lp.to("cpu", dtype=torch.float16)
                          for lp in reply_logprobs(lm.model, self.seqs, pad, lm.device, batch=lm.batch_size)]
+
+    def state_dict(self) -> dict:
+        return {"seqs": [[list(p), list(r)] for p, r in self.seqs], "baseline": self.baseline}
 
     def score(self) -> float:
         tot, n = 0.0, 0

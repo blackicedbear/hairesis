@@ -70,6 +70,20 @@ def classify(key: str, n_layers: int) -> KeyInfo | None:
     return None
 
 
+def source_fingerprint(model_id: str, revision: str | None) -> str:
+    """Identifies the exact weights: HF commit hash, or size/mtime of local safetensors."""
+    p = Path(model_id).expanduser()
+    if p.is_dir():
+        files = sorted(p.glob("*.safetensors")) + [p / "config.json"]
+        return "local:" + ";".join(f"{f.name}:{f.stat().st_size}:{int(f.stat().st_mtime)}" for f in files if f.exists())
+    try:
+        from huggingface_hub import model_info
+
+        return "hf:" + (model_info(model_id, revision=revision).sha or str(revision))
+    except Exception:  # noqa: BLE001 - offline: fall back to the requested revision
+        return f"hf:{model_id}@{revision or 'main'}"
+
+
 def resolve_source(model_id: str, revision: str | None) -> Path:
     p = Path(model_id)
     if p.is_dir():

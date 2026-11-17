@@ -139,6 +139,7 @@ class KCRN(Modifier):
         settings: KCRNSettings,
         seed: int = 0,
         post_scales: list[dict] | None = None,
+        state: dict | None = None,
     ):
         super().__init__(writers)
         self.post_scales = post_scales
@@ -149,7 +150,38 @@ class KCRN(Modifier):
         self.skipped: Counter = Counter()
         self.reduced: Counter = Counter()  # solved at a reduced harmful rank: {rank: count}
         targets = [w for w in writers if settings.include_experts or not isinstance(w.target, ExpertSlot)]
-        self._precompute(lm, targets, good_prompts, bad_prompts, seed)
+        if state is not None:
+            self._load_state(state, targets)
+        else:
+            self._precompute(lm, targets, good_prompts, bad_prompts, seed)
+
+    # ------------------------------------------------------------ cache state
+    def state_dict(self) -> dict:
+        """Everything the precompute produced (keys/bases are not needed again)."""
+        return {
+            "solutions": {
+                f"{layer}|{comp}|{idx}": {"right": s.right.cpu(), "Kh": s.Kh.cpu(), "w_norm": s.w_norm,
+                                          "certificate": s.certificate}
+                for (layer, comp, idx), s in self.solutions.items()
+            },
+            "skipped": dict(self.skipped),
+            "reduced": {str(k): v for k, v in self.reduced.items()},
+        }
+
+    @torch.no_grad()
+    def _load_state(self, state: dict, targets: list[Writer]) -> None:
+        by_key = {(w.layer, w.component, w.index): w for w in targets}
+        for k, v in state["solutions"].items():
+            layer, comp, idx = k.split("|")
+            w = by_key[(int(layer), comp, int(idx))]
+            W = w.target.dense_weight()
+            Kh = v["Kh"].to(W.device)
+            self.solutions[(int(layer), comp, int(idx))] = Solution(
+                right=v["right"].to(W.device), Kh=Kh, WK=(W @ Kh).contiguous(), w_norm=float(v["w_norm"]),
+                certificate=v["certificate"],
+            )
+        self.skipped = Counter(state.get("skipped", {}))
+        self.reduced = Counter({int(k): v for k, v in state.get("reduced", {}).items()})
 
     # ------------------------------------------------------------ precompute
     def _chunks(self, targets: list[Writer]) -> list[list[Writer]]:

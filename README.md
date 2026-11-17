@@ -55,6 +55,13 @@ ln -s ../../../lib/python3.*/site-packages/_rocm_sdk_libraries _rocm_sdk_librari
 ## Usage
 
 ```bash
+# Before downloading anything: access, format, method compatibility, GPU memory per quantization, disk, RAM
+hairesis preflight --model.id Qwen/Qwen3-30B-A3B-Instruct-2507 --method diode
+```
+
+`hairesis run` runs the same preflight automatically (`--no-preflight` to skip). Intermediate results (batch size, residual means, KL baseline, baseline refusals, KCRN/Diode fits) are cached in `cache/` (`--cache-dir`, `--no-cache`). A restarted or extended run starts searching immediately; any change to model, revision, quantization, data or settings recomputes them.
+
+```bash
 # Interactive (heretic style): prompts at decision points
 hairesis run --model.id Qwen/Qwen3-0.6B
 

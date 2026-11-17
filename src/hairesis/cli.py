@@ -2,6 +2,7 @@
 """Command-line entry point.
 
     hairesis doctor [--device KIND] [--benchmark]
+    hairesis preflight [same options as run]   (checks before downloading anything)
     hairesis run [--config FILE] [--model.id ID] [--search.n-trials N] ...  (see `hairesis run --help`)
     hairesis judge bench [--judges keyword,bert-v1,bert-v2,laya,laya-en] ...
     hairesis verify --base MODEL [--model EXPORT_DIR] [--lora ADAPTER_DIR] ...
@@ -22,6 +23,25 @@ def _doctor(argv: list[str]) -> int:
     from . import doctor
 
     return doctor.run(args.device, args.benchmark)
+
+
+def _settings(argv: list[str], prog: str):
+    # --config is handled before pydantic-settings so the TOML source sees it.
+    if "--config" in argv:
+        i = argv.index("--config")
+        if i + 1 >= len(argv):
+            raise SystemExit("--config needs a file path")
+        os.environ["HAIRESIS_CONFIG"] = argv[i + 1]
+        argv = argv[:i] + argv[i + 2 :]
+    from .config import Settings
+
+    return Settings(_cli_parse_args=argv, _cli_prog_name=prog)
+
+
+def _preflight(argv: list[str]) -> int:
+    from .preflight import run
+
+    return run(_settings(argv, "hairesis preflight"))
 
 
 def _run(argv: list[str]) -> int:
@@ -56,7 +76,7 @@ def _verify(argv: list[str]) -> int:
     return run(argv)
 
 
-COMMANDS = {"doctor": _doctor, "run": _run, "judge": _judge, "verify": _verify}
+COMMANDS = {"doctor": _doctor, "preflight": _preflight, "run": _run, "judge": _judge, "verify": _verify}
 
 
 def main(argv: list[str] | None = None) -> int:

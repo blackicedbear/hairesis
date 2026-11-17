@@ -174,6 +174,7 @@ class Diode(Modifier):
         bad_prompts: list[str],
         settings: DiodeSettings,
         post_scales: list[dict] | None = None,
+        state: dict | None = None,
     ):
         super().__init__([])
         from ..quant.hf import prepare_unquantized
@@ -246,7 +247,16 @@ class Diode(Modifier):
         self.grow_experts = grow(self.expert_width, min_align=8) if self.expert_width else 0
         self.grow_by = self.grow_dense or self.grow_experts  # summary / backwards compatibility
         self.Z = refusal_dirs  # [n_layers + 1, hidden]
-        self._fit(lm, good_prompts, bad_prompts)
+        if state is not None:
+            for k in ("D", "cd", "m", "cd_cv", "scores"):
+                setattr(self, k, state[k])
+            self.calibrated_on_responses = state.get("calibrated_on_responses", 0)
+        else:
+            self._fit(lm, good_prompts, bad_prompts)
+
+    def state_dict(self) -> dict:
+        return {"D": self.D, "cd": self.cd, "m": self.m, "cd_cv": self.cd_cv, "scores": self.scores,
+                "calibrated_on_responses": getattr(self, "calibrated_on_responses", 0)}
 
     # ------------------------------------------------------------------- fit
     @torch.inference_mode()

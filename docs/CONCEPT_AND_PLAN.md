@@ -57,7 +57,7 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 
 1. KCRN key sampling independent of the batch size (reproducibility gap found on LFM3).
 2. Abliteration search space for strongly aligned models (wider weights, multi-direction).
-3. Activation cache on disk + preflight (size/VRAM/disk/gated/format checks before download).
+3. ~~Activation cache on disk + preflight~~ ✅ done (`hairesis preflight`, `cache/`).
 4. CUDA Docker image, headless runs, results upload.
 5. GGUF export (llama.cpp CUDA/HIP/SYCL/Vulkan).
 6. Cloud acceptance script; real multi-GPU test.

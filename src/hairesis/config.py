@@ -206,6 +206,9 @@ class Settings(BaseSettings):
     batch_size: int = Field(default=0, description="0 = automatic.")
     max_batch_size: int = 64
     output_dir: str = "output"
+    cache: bool = Field(default=True, description="Reuse intermediate results from --cache-dir.")
+    preflight: bool = Field(default=True, description="Check access, format, memory and disk before downloading.")
+    cache_dir: str = Field(default="cache", description="Directory for cached intermediate results.")
 
     non_interactive: bool = Field(default=False, description="Never prompt; use flags/defaults.")
     trial: str = Field(
