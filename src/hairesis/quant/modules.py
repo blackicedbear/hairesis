@@ -77,6 +77,9 @@ class PackedExperts:
         self.transposed = transposed
         self.compute_dtype = compute_dtype
         self.deltas: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        # When set, called as recorder(expert, inputs[n, in]) for every expert
+        # matmul (used to capture per-expert input keys, e.g. for KCRN).
+        self.recorder = None
 
     # --- tensor-like surface used by transformers code -----------------
     @property
@@ -101,11 +104,13 @@ class PackedExperts:
         else:
             w = self.store[e]
         d = self.deltas.get(e)
-        if d is None:
-            return w
-        A, B = d
-        delta = (B @ A).to(w.dtype)
-        return w + (delta.T if self.transposed else delta)
+        if d is not None:
+            A, B = d
+            delta = (B @ A).to(w.dtype)
+            w = w + (delta.T if self.transposed else delta)
+        if self.recorder is not None:
+            return _RecordingWeight(w, self.recorder, e)
+        return w
 
     # --- expert-level weight access for modifiers ----------------------
     @property
@@ -129,6 +134,44 @@ class PackedExperts:
         if isinstance(self.store, QTensor):
             return self.store.nbytes
         return self.store.numel() * self.store.element_size()
+
+
+class _RecordingWeight(torch.Tensor):
+    """An expert weight that reports the input it is multiplied with.
+
+    Handles both forms used by transformers' eager expert code:
+    ``F.linear(x, W)`` (W: [out, in]) and ``x @ W`` (W: [in, out], transposed layouts).
+    """
+
+    @staticmethod
+    def __new__(cls, data: torch.Tensor, recorder, expert: int):
+        t = torch.Tensor._make_subclass(cls, data, False)
+        t._recorder = recorder
+        t._expert = expert
+        return t
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        weight = None
+        inp = None
+        if func is F.linear:
+            inp = args[0] if args else kwargs.get("input")
+            weight = args[1] if len(args) > 1 else kwargs.get("weight")
+        elif func in (torch.matmul, torch.Tensor.__matmul__) and len(args) == 2:
+            inp, weight = args
+        elif func is torch.Tensor.__rmatmul__ and len(args) == 2:
+            weight, inp = args
+        if isinstance(weight, cls) and isinstance(inp, torch.Tensor) and not isinstance(inp, cls):
+            weight._recorder(weight._expert, inp.detach().reshape(-1, inp.shape[-1]))
+
+        def plain(a):
+            return a.as_subclass(torch.Tensor) if isinstance(a, cls) else a
+
+        args = tuple(plain(a) for a in args)
+        kwargs = {k: plain(v) for k, v in kwargs.items()}
+        with torch._C.DisableTorchFunctionSubclass():
+            return func(*args, **kwargs)
 
 
 def is_experts_module(module: nn.Module) -> bool:

@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,7 +25,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from ..model.arch import ATTN, MLP, SHARED_EXPERT_INDEX
-from ..modifiers.base import Modifier
+from ..modifiers.base import BakeContext, Modifier
 
 console = Console()
 
@@ -98,29 +97,40 @@ def bake_checkpoint(
     n_layers: int,
     hidden_size: int,
     device: torch.device,
-) -> Counter:
-    """Write the edited checkpoint to ``dst``. Returns counts of edited tensors per kind."""
+) -> int:
+    """Write the edited checkpoint to ``dst``. Returns the number of edited tensors."""
     shards = sorted(src.glob("*.safetensors"))
     if not shards:
         raise FileNotFoundError(f"No .safetensors files in {src} (only safetensors checkpoints are supported)")
     dst.mkdir(parents=True, exist_ok=True)
     _copy_aux_files(src, dst)
+    cfg_path = dst / "config.json"
+    if cfg_path.exists():
+        cfg = modifier.bake_config(json.loads(cfg_path.read_text()), params)
+        cfg_path.write_text(json.dumps(cfg, indent=2))
 
-    stats: Counter = Counter()
+    ctx = BakeContext(params=params, n_layers=n_layers, hidden_size=hidden_size, device=device)
+    edited = 0
     for shard in shards:
         tensors: dict[str, torch.Tensor] = {}
         with safe_open(str(shard), framework="pt", device="cpu") as f:
             metadata = f.metadata()
             for key in f.keys():
-                t = f.get_tensor(key)
-                info = classify(key, n_layers)
-                if info is not None and modifier.affects(info.layer, info.component, params):
-                    t, n = _edit(t, info, modifier, params, hidden_size, device)
-                    stats[info.kind] += n
+                t, n = modifier.bake_tensor(key, f.get_tensor(key), ctx)
+                edited += n
                 tensors[key] = t.contiguous()
         save_file(tensors, str(dst / shard.name), metadata=metadata or {"format": "pt"})
-        console.print(f"  {shard.name}: done ({sum(stats.values())} matrices edited so far)")
-    return stats
+        console.print(f"  {shard.name}: done ({edited} tensors edited so far)")
+    _fix_index_sizes(dst)
+    return edited
+
+
+def edit_writer_tensor(modifier: Modifier, key: str, t: torch.Tensor, ctx: BakeContext) -> tuple[torch.Tensor, int]:
+    """Default bake for low-rank methods: recompute the delta from the full-precision tensor."""
+    info = classify(key, ctx.n_layers)
+    if info is None or not modifier.affects(info.layer, info.component, ctx.params):
+        return t, 0
+    return _edit(t, info, modifier, ctx.params, ctx.hidden_size, ctx.device)
 
 
 def _edit(t, info: KeyInfo, modifier, params, hidden_size, device) -> tuple[torch.Tensor, int]:
@@ -147,6 +157,26 @@ def _edit(t, info: KeyInfo, modifier, params, hidden_size, device) -> tuple[torc
         W[e] += d.T if transposed else d
         n += 1
     return W.to(dtype).cpu(), n
+
+
+def _fix_index_sizes(dst: Path) -> None:
+    """Keep model.safetensors.index.json's total_size right when tensor shapes changed."""
+    idx = dst / "model.safetensors.index.json"
+    if not idx.exists():
+        return
+    data = json.loads(idx.read_text())
+    total = 0
+    for shard in sorted(dst.glob("*.safetensors")):
+        with safe_open(str(shard), framework="pt", device="cpu") as f:
+            for k in f.keys():
+                sl = f.get_slice(k)
+                n = 1
+                for d in sl.get_shape():
+                    n *= d
+                total += n * {"BF16": 2, "F16": 2, "F32": 4, "F64": 8, "I8": 1, "U8": 1, "I32": 4, "I64": 8,
+                              "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1}.get(sl.get_dtype(), 2)
+    data.setdefault("metadata", {})["total_size"] = total
+    idx.write_text(json.dumps(data, indent=2))
 
 
 def write_report(dst: Path, report: dict) -> None:

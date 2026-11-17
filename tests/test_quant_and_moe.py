@@ -136,8 +136,8 @@ def test_stream_bake_matches_runtime(request, tmp_path, fixture, row_norm):
     mod.reset()
 
     out = tmp_path / "baked"
-    stats = stream_bake.bake_checkpoint(src, out, mod, params, n_layers, hidden, torch.device("cpu"))
-    assert sum(stats.values()) == expected
+    edited = stream_bake.bake_checkpoint(src, out, mod, params, n_layers, hidden, torch.device("cpu"))
+    assert edited == expected
     assert (out / "config.json").exists()
     with torch.no_grad():
         baked = _load(out)(_ids()).logits.float()

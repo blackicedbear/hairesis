@@ -4,12 +4,21 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any
 
 import optuna
 import torch
 
 from .delta import Writer, reset
+
+
+@dataclass
+class BakeContext:
+    params: dict[str, Any]
+    n_layers: int
+    hidden_size: int
+    device: torch.device
 
 
 class Modifier(ABC):
@@ -55,3 +64,26 @@ class Modifier(ABC):
 
     def reset(self) -> None:
         reset(self.writers)
+
+    # ------------------------------------------------------- streaming bake
+    def bake_tensor(self, key: str, tensor: torch.Tensor, ctx: BakeContext) -> tuple[torch.Tensor, int]:
+        """Return the (possibly edited) checkpoint tensor and the number of edited matrices.
+
+        Default: low-rank writer edits via ``delta_for`` on the full-precision weights.
+        """
+        from ..pipeline.stream_bake import edit_writer_tensor
+
+        return edit_writer_tensor(self, key, tensor, ctx)
+
+    def bake_config(self, config: dict, params: dict[str, Any]) -> dict:
+        """Adjust config.json for the edited checkpoint (e.g. a grown MLP width)."""
+        return config
+
+    def expected_bake_edits(self, params: dict[str, Any]) -> int:
+        """How many checkpoint tensors the bake should edit (sanity check)."""
+        n = self.apply(params)
+        self.reset()
+        return n
+
+    def summary(self) -> dict:
+        return {}

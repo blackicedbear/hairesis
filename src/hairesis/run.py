@@ -83,7 +83,6 @@ def run(settings: Settings) -> int:
     console.print("Capturing residuals ...")
     good_means = lm.residual_means(good_train)
     bad_means = lm.residual_means(bad_train)
-    directions = refusal_directions(bad_means, good_means, projected=settings.abliteration.projected)
     console.print(f"  done in {time.perf_counter() - t0:.1f}s")
 
     # ------------------------------------------------------------- scorers
@@ -96,8 +95,8 @@ def run(settings: Settings) -> int:
         f"tiers {base.tier_counts})"
     )
 
-    writers = delta.install(lm.model)
-    modifier = Abliteration(writers, directions, settings.abliteration, seed=settings.seed)
+    modifier = build_modifier(settings, lm, good_means, bad_means, good_train, bad_train)
+    method_settings = getattr(settings, settings.method).model_dump()
 
     # ------------------------------------------------------------- study
     fingerprint = {
@@ -105,7 +104,8 @@ def run(settings: Settings) -> int:
         "revision": settings.model.revision,
         "quantization": settings.model.quantization,
         "data": settings.data.model_dump(),
-        "abliteration": settings.abliteration.model_dump(),
+        "method": settings.method,
+        "method_settings": method_settings,
         "judge": settings.judge.model_dump(),
         "seed": settings.seed,
     }
@@ -165,16 +165,12 @@ def run(settings: Settings) -> int:
         src = stream_bake.resolve_source(settings.model.id, settings.model.revision)
         console.print(f"Baking trial #{chosen.number} into the full-precision checkpoint -> [bold]{out}[/]")
         text_cfg = lm.model.config.get_text_config()
-        stats = stream_bake.bake_checkpoint(
+        expected = modifier.expected_bake_edits(chosen.params)
+        edited = stream_bake.bake_checkpoint(
             src, out, modifier, chosen.params,
-            n_layers=info["n_layers"], hidden_size=text_cfg.hidden_size, device=backend.device,
+            n_layers=info["n_layers"], hidden_size=text_cfg.hidden_size, device=lm.device,
         )
-        expected = sum(
-            1 for w in modifier.writers
-            if modifier.affects(w.layer, w.component, chosen.params)
-        )
-        edited = sum(stats.values())
-        console.print(f"  edited {edited} matrices ({dict(stats)}); search edited {expected}")
+        console.print(f"  edited {edited} tensors; expected {expected}")
         if edited != expected:
             console.print(
                 "[yellow]Warning: the number of edited checkpoint tensors differs from the search. "
@@ -192,8 +188,29 @@ def run(settings: Settings) -> int:
             "scores": {"kl_first_token": chosen.kl, "p_refusal": chosen.p_refusal,
                        "refusals": chosen.refusals, "total": chosen.total},
             "baseline": {"refusals": base.count, "total": base.total, "p_refusal": base.mean_p},
-            "edited_tensors": dict(stats),
+            "edited_tensors": edited,
+            "method_summary": modifier.summary(),
             "settings": settings.model_dump(),
         })
         console.print(f"[green]Saved to {out}[/]")
     return 0
+
+
+def build_modifier(settings: Settings, lm: LoadedModel, good_means, bad_means, good_train, bad_train):
+    """Create the selected method (closed-form methods do their fitting here)."""
+    t0 = time.perf_counter()
+    if settings.method == "abliteration":
+        directions = refusal_directions(bad_means, good_means, projected=settings.abliteration.projected)
+        modifier = Abliteration(delta.install(lm.model), directions, settings.abliteration, seed=settings.seed)
+    elif settings.method == "kcrn":
+        from .modifiers.kcrn import KCRN
+
+        raw = refusal_directions(bad_means, good_means, projected=False)
+        modifier = KCRN(lm, delta.install(lm.model), raw, good_train, bad_train, settings.kcrn, seed=settings.seed)
+    else:
+        from .modifiers.diode import Diode
+
+        raw = refusal_directions(bad_means, good_means, projected=False)
+        modifier = Diode(lm, raw, good_train, bad_train, settings.diode)
+    console.print(f"Method [bold]{modifier.name}[/] ready ({time.perf_counter() - t0:.1f}s) {modifier.summary() or ''}")
+    return modifier

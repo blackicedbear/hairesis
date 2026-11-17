@@ -71,6 +71,31 @@ class AbliterationSettings(BaseModel):
     full_normalization_rank: int = Field(default=3, ge=1, description="Rank of the low-rank MPOA delta.")
 
 
+class KCRNSettings(BaseModel):
+    harmful_rank: int = Field(default=16, ge=1, description="Rank of the harmful input-key basis (= delta rank).")
+    preserve_rank: int = Field(default=64, ge=0, description="Rank of the benign key basis that stays untouched.")
+    all_positions: bool = Field(default=True, description="Collect keys at all token positions (else last token).")
+    max_key_samples: int = Field(default=512, ge=2, description="Reservoir size per dense writer and prompt set.")
+    max_expert_key_samples: int = Field(default=128, ge=2, description="Reservoir size per MoE expert.")
+    include_experts: bool = True
+    ridge: float = 1e-6
+    min_projected_energy: float = 1e-4
+    max_condition: float = 1000.0
+    max_relative_update: float = Field(default=10.0, description="Skip a writer if ||dW|| > this * ||W||.")
+    strength_range: tuple[float, float] = (0.0, 8.0)
+    capture_budget_gib: float = Field(default=4.0, gt=0, description="Max RAM for captured keys per pass.")
+
+
+class DiodeSettings(BaseModel):
+    kappa: float = Field(default=8.0, gt=0, description="Gate sharpness.")
+    benign_pca_rank: int = Field(default=64, ge=0, description="Benign principal directions removed from the detector.")
+    grow: Literal["aligned", "one"] = Field(
+        default="aligned",
+        description="aligned: grow the MLP by 256 (1 active neuron) to keep GGUF K-quant alignment; one: by 1.",
+    )
+    strength_range: tuple[float, float] = (1.0, 12.0)
+
+
 class JudgeSettings(BaseModel):
     kind: Literal["cascade", "bert", "keyword"] = "cascade"
     bert_model: str = "VINAY-UMRETHE/Refusal-Classifier-V2"
@@ -101,9 +126,15 @@ class Settings(BaseSettings):
     )
 
     model: ModelSettings = ModelSettings()
+    method: Literal["abliteration", "kcrn", "diode"] = Field(
+        default="abliteration",
+        description="abliteration (directional, heretic), kcrn (benign-preserving closed form) or diode (gated neuron).",
+    )
     placement: PlacementSettings = PlacementSettings()
     data: DataSettings = DataSettings()
     abliteration: AbliterationSettings = AbliterationSettings()
+    kcrn: KCRNSettings = KCRNSettings()
+    diode: DiodeSettings = DiodeSettings()
     judge: JudgeSettings = JudgeSettings()
     search: SearchSettings = SearchSettings()
 
