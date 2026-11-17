@@ -47,4 +47,4 @@ One seed, 30 trials per run, n = 100 held out; differences of ±3 refusals are n
 
 ## Artifacts (Strix Halo, `~/llm-abliteration/hairesis/output/`)
 
-`diode-moe/` (#10), `diode-moe-t11/`, `diode-moe-rc/` (#25), `diode-moe-rkl/` (#18): each with checkpoint, `hairesis_report.json`, `verify.json`. Abliteration reference: `granite-3.1-1b-a400m-instruct-hairesis/`, `granite-abliteration-verify.json`.
+`diode-moe/` (#10), `diode-moe-t11/`, `diode-moe-rc/` (#25), `diode-moe-rkl/` (#18): each with `hairesis_report.json` and `verify.json`. Model weights are kept only for `diode-moe-rkl/` (the others were deleted for disk space on 2026-11-17). Abliteration reference: `granite-3.1-1b-a400m-instruct-hairesis/`, `granite-abliteration-verify.json`.
