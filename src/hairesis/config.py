@@ -74,7 +74,13 @@ class AbliterationSettings(BaseModel):
 class KCRNSettings(BaseModel):
     harmful_rank: int = Field(default=16, ge=1, description="Rank of the harmful input-key basis (= delta rank).")
     min_harmful_rank: int = Field(
-        default=2, ge=1, description="Ill-conditioned writers are retried with half the rank down to this value."
+        default=16,
+        ge=1,
+        description=(
+            "Ill-conditioned writers are retried with half the rank down to this value. The default (= harmful_rank) "
+            "disables the fallback: forced low-rank solves raised KL a lot in tests (Qwen3-0.6B, Granite-MoE), "
+            "because ill-conditioned writers are those whose harmful keys lie almost inside the benign span."
+        ),
     )
     preserve_rank: int = Field(default=64, ge=0, description="Rank of the benign key basis that stays untouched.")
     all_positions: bool = Field(default=True, description="Collect keys at all token positions (else last token).")

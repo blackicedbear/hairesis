@@ -192,7 +192,7 @@ class KCRN(Modifier):
                 # Rank fallback: an ill-conditioned system at the full harmful
                 # rank is retried with half the rank (apostate skips the writer).
                 rank = s.harmful_rank
-                while rank >= s.min_harmful_rank:
+                while rank >= min(s.min_harmful_rank, s.harmful_rank):
                     try:
                         solved = solve_projected(W, harm[key], ben[key], s.model_copy(update={"harmful_rank": rank}))
                         break

@@ -10,15 +10,16 @@ It combines ideas from heretic, a heretic fork, apostate and blasphemer; see `NO
 >
 > **Working now:**
 > - backend layer + `doctor`;
-> - heretic-style parametrized abliteration (projected, optional MPOA);
+> - three methods: heretic-style **abliteration** (projected, optional MPOA), **KCRN** and **Diode** (after apostate);
 > - **int8/nf4 quantized loading incl. packed MoE experts**;
 > - first-token KL + refusal judge cascade (keyword → BERT);
 > - multi-objective Optuna search with resume;
 > - semi-interactive CLI;
 > - **streaming bake into the full-precision checkpoint**.
 >
+> - **multi-GPU** placement (layers spread over several GPUs of one vendor);
+>
 > **Not yet:**
-> - KCRN and Diode;
 > - Laya / API judges;
 > - verify (full-position KL on the reloaded model);
 > - GGUF export.
@@ -83,6 +84,34 @@ bert_model = "VINAY-UMRETHE/Refusal-Classifier-V2"   # or VINAY-UMRETHE/Refusal-
 projected = true
 row_normalization = "full"   # magnitude-preserving (MPOA)
 ```
+
+### Methods
+
+```bash
+hairesis run --model.id <model> --method abliteration   # default
+hairesis run --model.id <model> --method kcrn
+hairesis run --model.id <model> --method diode
+```
+
+| Method | What it edits | Optuna searches | Notes |
+|---|---|---|---|
+| `abliteration` (heretic) | Rank-1 projection of the refusal direction out of `o_proj`/`down_proj` (+ every MoE expert) | Direction (global/per layer), per-component layer kernel | Optional magnitude-preserving variant (MPOA) |
+| `kcrn` (apostate) | Low-rank ΔW per writer with **ΔW·(benign inputs) = 0 exactly**; harmful inputs lose or invert their refusal output | Strength per component, layer band | Writers solved once in float64. Ill-conditioned writers are skipped (safety filter). Per-expert solve for MoE is **experimental**: weak results on Granite-MoE so far, so use `abliteration` for MoE |
+| `diode` (apostate) | **One extra gated neuron** per MLP that subtracts the refusal direction only when a detector fires | Strength, benign fire rate, layer band | Dense gated MLPs only (no MoE). The bake grows `intermediate_size` by 256 (`--diode.grow aligned`, GGUF-friendly) or 1 |
+
+First results on Qwen3-0.6B (48 harmful test prompts, 16 trials, exported model re-scored):
+
+| Method | Refusals (original 34–36) | First-token KL |
+|---|---|---|
+| abliteration | 11 | 0.085 |
+| KCRN | 6 | 0.108 |
+| Diode | 14 | 0.0085 |
+
+### Multi-GPU
+
+With more than one GPU, layers are spread automatically (`--placement.mode auto`). Use `--placement.gpus 0,1` to choose the GPUs and `--placement.memory-fraction` for headroom. Works the same with quantization.
+
+CPU offload is not supported: transformers 5 keeps offloaded layers on the `meta` device, so their weights cannot be edited. A model that does not fit fails with a clear message.
 
 ### Quantization and MoE models
 
