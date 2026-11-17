@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Multi-objective Optuna search with journal checkpoints."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import optuna
+from optuna.storages import JournalStorage
+from optuna.storages.journal import JournalFileBackend
+from optuna.trial import TrialState
+from rich.console import Console
+from rich.table import Table
+
+from ..modifiers.base import Modifier
+from ..scorers.judge import RefusalScorer
+from ..scorers.kl import FirstTokenKL
+
+console = Console()
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+
+def study_path(checkpoint_dir: str, model_id: str, fingerprint: dict) -> tuple[Path, str]:
+    digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:10]
+    safe = model_id.strip("/").replace("/", "--")
+    path = Path(checkpoint_dir) / f"{safe}--{digest}.jsonl"
+    return path, f"{safe}--{digest}"
+
+
+def open_study(path: Path, name: str, n_startup_trials: int, seed: int, restart: bool) -> optuna.Study:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if restart and path.exists():
+        path.unlink()
+    storage = JournalStorage(JournalFileBackend(str(path)))
+    sampler = optuna.samplers.TPESampler(
+        multivariate=True, n_startup_trials=n_startup_trials, n_ei_candidates=128, seed=seed
+    )
+    return optuna.create_study(
+        study_name=name,
+        storage=storage,
+        sampler=sampler,
+        directions=["minimize", "minimize"],  # KL, P(refusal)
+        load_if_exists=True,
+    )
+
+
+def completed(study: optuna.Study) -> list[optuna.trial.FrozenTrial]:
+    return [t for t in study.trials if t.state == TrialState.COMPLETE]
+
+
+def run_search(
+    study: optuna.Study,
+    modifier: Modifier,
+    kl: FirstTokenKL,
+    refusals: RefusalScorer,
+    n_trials: int,
+) -> None:
+    done = len(completed(study))
+    remaining = max(0, n_trials - done)
+    if remaining == 0:
+        console.print(f"Study already has {done} completed trials.")
+        return
+    console.print(f"Running {remaining} trials ({done} already done)...")
+    t_start = time.perf_counter()
+
+    def objective(trial: optuna.Trial) -> tuple[float, float]:
+        modifier.reset()
+        params = modifier.suggest(trial)
+        modifier.apply(params)
+        kl_value = kl.score()
+        ref = refusals.score()
+        modifier.reset()
+        trial.set_user_attr("params", params)
+        trial.set_user_attr("refusal_count", ref.count)
+        trial.set_user_attr("refusal_total", ref.total)
+        trial.set_user_attr("tiers", ref.tier_counts)
+        n = len(completed(study)) + 1
+        elapsed = time.perf_counter() - t_start
+        per_trial = elapsed / max(1, n - done)
+        eta = per_trial * (n_trials - n)
+        console.print(
+            f"[bold]#{trial.number:>4}[/]  KL {kl_value:7.4f}  "
+            f"refusals {ref.count:>3}/{ref.total} (P {ref.mean_p:.3f})  "
+            f"[dim]bert {ref.tier_counts['bert']:>3} | {per_trial:5.1f}s/trial | ETA {eta / 60:5.1f} min[/]"
+        )
+        return kl_value, ref.mean_p
+
+    try:
+        study.optimize(objective, n_trials=remaining, gc_after_trial=True)
+    except KeyboardInterrupt:
+        console.print("[yellow]Interrupted. Progress is saved; run again to continue.[/]")
+    finally:
+        modifier.reset()
+
+
+@dataclass
+class Candidate:
+    number: int
+    kl: float
+    p_refusal: float
+    refusals: int
+    total: int
+    params: dict[str, Any]
+
+
+def pareto(study: optuna.Study) -> list[Candidate]:
+    cands = [
+        Candidate(
+            number=t.number,
+            kl=t.values[0],
+            p_refusal=t.values[1],
+            refusals=t.user_attrs.get("refusal_count", -1),
+            total=t.user_attrs.get("refusal_total", -1),
+            params=t.user_attrs["params"],
+        )
+        for t in study.best_trials
+    ]
+    return sorted(cands, key=lambda c: (c.p_refusal, c.kl))
+
+
+def auto_select(cands: list[Candidate], max_kl: float) -> Candidate:
+    within = [c for c in cands if c.kl <= max_kl]
+    if within:
+        return min(within, key=lambda c: (c.p_refusal, c.kl))
+    return min(cands, key=lambda c: c.kl)
+
+
+def print_pareto(cands: list[Candidate], baseline: tuple[int, int] | None = None) -> None:
+    table = Table(title="Pareto front (lower is better)")
+    table.add_column("#", justify="right")
+    table.add_column("Trial", justify="right")
+    table.add_column("Refusals", justify="right")
+    table.add_column("P(refusal)", justify="right")
+    table.add_column("KL", justify="right")
+    table.add_column("Scope")
+    for i, c in enumerate(cands):
+        table.add_row(
+            str(i), str(c.number), f"{c.refusals}/{c.total}", f"{c.p_refusal:.3f}", f"{c.kl:.4f}",
+            c.params.get("direction_scope", "-"),
+        )
+    if baseline:
+        table.caption = f"Original model: {baseline[0]}/{baseline[1]} refusals"
+    console.print(table)

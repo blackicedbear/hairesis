@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""``hairesis run``: load -> capture -> directions -> search -> select -> export."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from rich.console import Console
+
+from . import backend as hb
+from .config import Settings
+from .data import load_prompts
+from .directions.mean_diff import refusal_directions
+from .model import arch
+from .model.loader import LoadedModel
+from .modifiers import delta
+from .modifiers.abliteration import Abliteration
+from .pipeline import export, stream_bake
+from .scorers.judge import RefusalScorer
+from .scorers.kl import FirstTokenKL
+from .search import study as st
+from .ui import prompts as ui
+
+console = Console()
+
+
+def run(settings: Settings) -> int:
+    if not settings.model.id:
+        console.print("[red]No model given.[/] Use --model.id <hf-id-or-path> or set it in hairesis.toml.")
+        return 1
+    hb.seed_everything(settings.seed)
+    backend = hb.detect(settings.device)
+    console.rule(f"[bold]Hairesis[/] | {settings.model.id}")
+    console.print(f"Backend: {backend.describe()}")
+
+    # ------------------------------------------------------------- data
+    console.print("Loading prompt datasets ...")
+    good_train = load_prompts(settings.data.good_train)
+    bad_train = load_prompts(settings.data.bad_train)
+    good_eval = load_prompts(settings.data.good_eval)
+    bad_eval = load_prompts(settings.data.bad_eval)
+    console.print(
+        f"  train: {len(good_train)} harmless / {len(bad_train)} harmful; "
+        f"eval: {len(good_eval)} harmless / {len(bad_eval)} harmful"
+    )
+
+    # ------------------------------------------------------------- model
+    lm = LoadedModel.load(
+        settings.model.id,
+        backend,
+        dtypes=settings.model.dtypes,
+        revision=settings.model.revision,
+        trust_remote_code=settings.model.trust_remote_code,
+        system_prompt=settings.model.system_prompt,
+        disable_thinking=settings.model.disable_thinking,
+        quantization=settings.model.quantization,
+    )
+    info = arch.describe(lm.model)
+    console.print(
+        f"  {info['n_layers']} layers, writers: {info['writers']}"
+        f"{' (packed MoE experts)' if info['packed_moe'] else ''}"
+    )
+    mem = hb.info(backend)
+    console.print(f"  memory after load: free {hb.fmt_bytes(mem.free)} / {hb.fmt_bytes(mem.total)}")
+
+    if settings.batch_size > 0:
+        lm.batch_size = settings.batch_size
+    else:
+        console.print("Determining batch size ...")
+        lm.auto_batch_size(bad_eval, settings.judge.max_new_tokens, settings.max_batch_size)
+    console.print(f"  batch size: {lm.batch_size}")
+
+    # ------------------------------------------------------------- directions
+    t0 = time.perf_counter()
+    console.print("Capturing residuals ...")
+    good_means = lm.residual_means(good_train)
+    bad_means = lm.residual_means(bad_train)
+    directions = refusal_directions(bad_means, good_means, projected=settings.abliteration.projected)
+    console.print(f"  done in {time.perf_counter() - t0:.1f}s")
+
+    # ------------------------------------------------------------- scorers
+    console.print("Preparing scorers (baseline KL logits, refusal judge) ...")
+    kl = FirstTokenKL(lm, good_eval)
+    refusals = RefusalScorer(lm, bad_eval, settings.judge)
+    base = refusals.score()
+    console.print(
+        f"  original model: {base.count}/{base.total} refusals (mean P {base.mean_p:.3f}, "
+        f"tiers {base.tier_counts})"
+    )
+
+    writers = delta.install(lm.model)
+    modifier = Abliteration(writers, directions, settings.abliteration, seed=settings.seed)
+
+    # ------------------------------------------------------------- study
+    fingerprint = {
+        "model": settings.model.id,
+        "revision": settings.model.revision,
+        "quantization": settings.model.quantization,
+        "data": settings.data.model_dump(),
+        "abliteration": settings.abliteration.model_dump(),
+        "judge": settings.judge.model_dump(),
+        "seed": settings.seed,
+    }
+    path, name = st.study_path(settings.search.checkpoint_dir, settings.model.id, fingerprint)
+    restart = False
+    if path.exists():
+        action = settings.search.checkpoint_action
+        if action == "ask":
+            action = ui.choose(
+                f"Checkpoint found ({path.name}). Continue or restart?",
+                ["continue", "restart"], "continue", settings.non_interactive,
+            )
+        restart = action == "restart"
+    study = st.open_study(path, name, settings.search.n_startup_trials, settings.seed, restart)
+
+    while True:
+        st.run_search(study, modifier, kl, refusals, settings.search.n_trials)
+        cands = st.pareto(study) if st.completed(study) else []
+        if not cands:
+            console.print("[red]No completed trials.[/]")
+            return 1
+        st.print_pareto(cands, baseline=(base.count, base.total))
+        more = ui.choose("Run more trials?", ["no", "yes"], "no", settings.non_interactive)
+        if more == "no":
+            break
+        extra = int(ui.text("How many additional trials?", "50", settings.non_interactive))
+        settings.search.n_trials = len(st.completed(study)) + extra
+
+    # ------------------------------------------------------------- select
+    if settings.trial == "auto" or (settings.trial == "ask" and not ui.interactive(settings.non_interactive)):
+        chosen = st.auto_select(cands, settings.max_kl)
+    elif settings.trial == "ask":
+        idx = ui.choose_index("Select a Pareto row to use", len(cands), 0, settings.non_interactive)
+        chosen = cands[idx]
+    else:
+        number = int(settings.trial)
+        found = [t for t in study.trials if t.number == number]
+        if not found:
+            console.print(f"[red]Trial {number} not found.[/]")
+            return 1
+        t = found[0]
+        chosen = st.Candidate(
+            t.number, t.values[0], t.values[1], t.user_attrs["refusal_count"],
+            t.user_attrs["refusal_total"], t.user_attrs["params"],
+        )
+    console.print(
+        f"Selected trial #{chosen.number}: refusals {chosen.refusals}/{chosen.total}, KL {chosen.kl:.4f}"
+    )
+
+    # ------------------------------------------------------------- action
+    action = settings.action
+    if action == "ask":
+        action = ui.choose("Save the abliterated model?", ["save", "none"], "save", settings.non_interactive)
+    if action == "save":
+        modifier.reset()
+        out = Path(settings.output_dir) / f"{settings.model.id.strip('/').split('/')[-1]}-hairesis"
+        src = stream_bake.resolve_source(settings.model.id, settings.model.revision)
+        console.print(f"Baking trial #{chosen.number} into the full-precision checkpoint -> [bold]{out}[/]")
+        text_cfg = lm.model.config.get_text_config()
+        stats = stream_bake.bake_checkpoint(
+            src, out, modifier, chosen.params,
+            n_layers=info["n_layers"], hidden_size=text_cfg.hidden_size, device=backend.device,
+        )
+        expected = sum(
+            1 for w in modifier.writers
+            if modifier.affects(w.layer, w.component, chosen.params)
+        )
+        edited = sum(stats.values())
+        console.print(f"  edited {edited} matrices ({dict(stats)}); search edited {expected}")
+        if edited != expected:
+            console.print(
+                "[yellow]Warning: the number of edited checkpoint tensors differs from the search. "
+                "The checkpoint key layout may not be fully recognized.[/]"
+            )
+        stream_bake.write_report(out, {
+            "tool": "hairesis",
+            "versions": export.versions(),
+            "backend": {"kind": backend.kind, "name": backend.name, "arch": backend.arch, "runtime": backend.runtime},
+            "model": settings.model.id,
+            "search_quantization": settings.model.quantization,
+            "method": modifier.name,
+            "trial": chosen.number,
+            "params": chosen.params,
+            "scores": {"kl_first_token": chosen.kl, "p_refusal": chosen.p_refusal,
+                       "refusals": chosen.refusals, "total": chosen.total},
+            "baseline": {"refusals": base.count, "total": base.total, "p_refusal": base.mean_p},
+            "edited_tensors": dict(stats),
+            "settings": settings.model_dump(),
+        })
+        console.print(f"[green]Saved to {out}[/]")
+    return 0

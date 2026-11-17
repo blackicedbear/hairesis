@@ -1,0 +1,122 @@
+# Hairesis
+
+*αἵρεσις: "choice", the root of the word "heresy".*
+
+Vendor-neutral abliteration for open-weight LLMs. Hairesis runs on **NVIDIA (CUDA), AMD (ROCm) and Intel (XPU)** GPUs, plus CPU and Apple MPS as best-effort.
+
+It combines ideas from heretic, a heretic fork, apostate and blasphemer; see `NOTICE`. The design and roadmap are in `../CONCEPT_AND_PLAN.md`.
+
+> **Status: prototype (0.1.0.dev0).**
+>
+> **Working now:**
+> - backend layer + `doctor`;
+> - heretic-style parametrized abliteration (projected, optional MPOA);
+> - **int8/nf4 quantized loading incl. packed MoE experts**;
+> - first-token KL + refusal judge cascade (keyword → BERT);
+> - multi-objective Optuna search with resume;
+> - semi-interactive CLI;
+> - **streaming bake into the full-precision checkpoint**.
+>
+> **Not yet:**
+> - KCRN and Diode;
+> - Laya / API judges;
+> - verify (full-position KL on the reloaded model);
+> - GGUF export.
+
+## Installation
+
+PyTorch is **not** a declared dependency, because it must come from the wheel index that matches your GPU vendor. Create a venv, install torch for your hardware, then install Hairesis.
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+
+# AMD (ROCm), e.g. Strix Halo / Radeon / Instinct:
+pip install torch --index-url https://download.pytorch.org/whl/rocm10.0
+# NVIDIA:
+pip install torch --index-url https://download.pytorch.org/whl/cu130
+# Intel Arc / Data Center GPU (XPU):
+pip install torch --index-url https://download.pytorch.org/whl/xpu
+
+pip install -e ".[test]"
+hairesis doctor
+```
+
+### Fedora + ROCm pip wheels: `libhipfile.so.0: cannot open shared object file`
+
+Fedora's Python splits venvs into `lib/` (pure Python) and `lib64/` (binary packages). The ROCm wheels locate the ROCm SDK through a relative RPATH, which then points into the wrong directory. Fix it once per venv:
+
+```bash
+cd .venv/lib64/python3.*/site-packages
+ln -s ../../../lib/python3.*/site-packages/_rocm_sdk_core _rocm_sdk_core
+ln -s ../../../lib/python3.*/site-packages/_rocm_sdk_libraries _rocm_sdk_libraries
+```
+
+## Usage
+
+```bash
+# Interactive (heretic style): prompts at decision points
+hairesis run --model.id Qwen/Qwen3-0.6B
+
+# Headless (e.g. on a rented cloud GPU): every prompt has a flag
+hairesis run --config my-run.toml --non-interactive --trial auto --max-kl 0.25 --action save
+```
+
+Settings come, highest priority first, from CLI flags, `HAIRESIS_*` environment variables, and a TOML file (`hairesis.toml`, or the file given with `--config`). See `hairesis run --help`.
+
+Example `hairesis.toml`:
+
+```toml
+seed = 42
+output_dir = "output"
+
+[model]
+id = "Qwen/Qwen3-4B-Instruct-2507"
+
+[search]
+n_trials = 150
+
+[judge]
+kind = "cascade"          # keyword -> BERT
+bert_model = "VINAY-UMRETHE/Refusal-Classifier-V2"   # or VINAY-UMRETHE/Refusal-Classifier (V1)
+
+[abliteration]
+projected = true
+row_normalization = "full"   # magnitude-preserving (MPOA)
+```
+
+### Quantization and MoE models
+
+```bash
+hairesis run --model.id Qwen/Qwen3-30B-A3B-Instruct-2507 --model.quantization nf4
+```
+
+| `--model.quantization` | Memory vs bf16 | Weight error | Notes |
+|---|---|---|---|
+| `none` (default) | 100% | 0 | |
+| `int8` | ~50% | ~0.5–1% | per-row weight-only, bf16 compute |
+| `nf4` | ~27% | ~9% | QLoRA NF4 codebook, block 64 |
+
+How it works:
+- Quantization is Hairesis' own, written in pure PyTorch, so it behaves identically on NVIDIA, AMD, Intel and CPU.
+- Weights are quantized **while loading**. Peak memory is the quantized model plus one tensor.
+- It also covers **packed MoE experts** (the transformers 5 layout), which bitsandbytes and torchao leave in bf16.
+  - **Tested:** Granite-3.1-MoE (real model) and Qwen3-MoE (tiny random model).
+  - **Same layout, not yet tested:** Qwen3-Next, Mixtral, DeepSeek-V3, GLM-4-MoE, OLMoE.
+  - **Not supported yet:** pre-quantized checkpoints such as gpt-oss (MXFP4) or FP8 releases.
+- Only weights are quantized; activations stay in bf16. bitsandbytes' 8-bit mode (LLM.int8) is different: it also quantizes activations and computes in fp16. That can hurt models with very large activation values, and it adds noise to the small KL values the search optimizes.
+- The search runs on the quantized model. The **export is always baked into the original full-precision checkpoint**, shard by shard: deltas are recomputed from the full-precision weights. The result is bit-identical to a search run in bf16 with the same parameters. All other tensors and files (vision tower, MTP layers, tokenizer, …) are copied unchanged.
+
+Checkpoints are written to `checkpoints/`. Re-running the same command offers to continue the study.
+
+## Development
+
+```bash
+pytest            # CPU tests, plus GPU tests if an accelerator is present
+pytest -m gpu     # only the accelerator tests
+```
+
+**Design rule:** vendor-specific code (`torch.cuda`, `torch.xpu`, `"cuda"`, bitsandbytes, …) lives only in `src/hairesis/backend/`. `tests/test_vendor_isolation.py` enforces this.
+
+## Licence
+
+AGPL-3.0-or-later. See `LICENSE` and `NOTICE`.

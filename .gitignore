@@ -1,0 +1,5 @@
+.venv/
+output/
+checkpoints/
+__pycache__/
+*.egg-info/
