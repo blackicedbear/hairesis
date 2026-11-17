@@ -53,16 +53,28 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
   - The auto-selection now picks fewest refusals, then lowest KL.
 - **Correction to §3 Phase 0:** PyTorch 2.15 ships Python 3.15 wheels, so the system Python works. On Fedora, the venv `lib`/`lib64` split needs `_rocm_sdk_*` symlinks.
 
-### Open (before the NVIDIA cloud session)
+### Next steps (as of 2026-11-17, evening)
 
-1. KCRN key sampling independent of the batch size (reproducibility gap found on LFM3).
-2. Abliteration search space for strongly aligned models (wider weights, multi-direction).
-3. ~~Activation cache on disk + preflight~~ ✅ done (`hairesis preflight`, `cache/`).
-4. CUDA Docker image, headless runs, results upload.
-5. GGUF export (llama.cpp CUDA/HIP/SYCL/Vulkan).
-6. Cloud acceptance script; real multi-GPU test.
+**A. Before the cloud session (required)**
+1. CUDA Docker image + fully headless run from one TOML + automatic result upload (private HF repo / S3 / rsync).
+2. Cloud acceptance script: one command runs the whole test matrix (C) and writes one report.
+3. KCRN key sampling independent of the batch size (reproducibility gap from the LFM3 run).
 
-Deferred: ARA, ccv, DPO healing, LoRA fine-tuning, greedy aggressive-KCRN, multi-direction refusal bases, MoE performance (grouped experts), pre-quantized checkpoints (FP8/MXFP4).
+**B. Before the cloud session (optional)**
+4. GGUF export (llama.cpp convert + quantize; CUDA/HIP/SYCL/Vulkan builds).
+5. MoE speed: several experts per kernel call. Measure in the cloud first: eager experts cost about 18 s/trial on a 1B MoE.
+6. Larger benign set for over-refusal (JBB benign has only 100 prompts; e.g. XSTest / OR-Bench).
+
+**C. Cloud test matrix (NVIDIA)**
+- `doctor` + all tests on CUDA; cross-vendor check against the AMD/Intel logs (Qwen3-0.6B, Granite).
+- Portability sweep: Llama-3.x, Qwen3 dense, Mistral, Gemma-3 (post-norm, VLM), OLMo-2, Phi-4-mini, OLMoE, Qwen3-30B-A3B, a DeepSeek-style MoE, LFM2-MoE: all applicable methods + verify.
+- Quantization quality: none vs int8 vs nf4 on the same model (search + verify).
+- LFM3-1.7B rerun with the new defaults (reply-KL, answer-calibrated Diode).
+- Real multi-GPU (2+ GPUs).
+- Cache/resume: interrupt a run, resume, compare.
+
+**D. After v1**
+ARA, ccv, DPO healing, LoRA fine-tuning, pre-quantized checkpoints (FP8/MXFP4), multi-direction refusal bases, a wider abliteration search space for strongly aligned models, judge detection of "lecture instead of answer", Diode for fused gate_up MLPs, greedy aggressive-KCRN.
 
 ---
 
