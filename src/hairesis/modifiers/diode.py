@@ -41,27 +41,22 @@ from .base import BakeContext, Modifier
 
 console = Console()
 
-_MLP_KEY = re.compile(r"(?:^|\.)layers\.(\d+)\.mlp\.(gate_proj|up_proj|down_proj)\.(weight|bias)$")
+_MLP_KEY = re.compile(
+    r"(?:^|\.)layers\.(\d+)\.(?:mlp|feed_forward)\.(gate_proj|up_proj|down_proj|w1|w3|w2)\.(weight|bias)$"
+)
+# checkpoint projection name -> role
+_ROLE = {"gate_proj": "gate", "w1": "gate", "up_proj": "up", "w3": "up", "down_proj": "down", "w2": "down"}
 _SKIP = re.compile(r"(vision|visual|audio|image|mm_projector|multi_modal|speech)", re.I)
-
-
-def gated_mlp(layer: nn.Module) -> nn.Module | None:
-    mlp = getattr(layer, "mlp", None)
-    if isinstance(mlp, DiodeMLP):
-        mlp = mlp.base
-    if mlp is None or not all(hasattr(mlp, a) for a in ("gate_proj", "up_proj", "down_proj", "act_fn")):
-        return None
-    if hasattr(mlp, "experts"):
-        return None
-    return mlp
 
 
 class DiodeMLP(nn.Module):
     """Wraps a gated MLP and adds one (optional) gated refusal-subtractor neuron."""
 
-    def __init__(self, base: nn.Module):
+    def __init__(self, base: nn.Module, act=None):
         super().__init__()
         self.base = base
+        # SwiGLU activation: the module's act_fn if it has one (Llama/Qwen), else SiLU (LFM w1/w3/w2).
+        self.act = act or getattr(base, "act_fn", None) or torch.nn.functional.silu
         self.g: torch.Tensor | None = None
         self.u: torch.Tensor | None = None
         self.d: torch.Tensor | None = None
@@ -84,7 +79,7 @@ class DiodeMLP(nn.Module):
         if self.g is None:
             return y
         xf = x.float()
-        h = self.base.act_fn(xf @ self.g) * (xf @ self.u)
+        h = self.act(xf @ self.g) * (xf @ self.u)
         return y + (h.unsqueeze(-1) * self.d).to(y.dtype)
 
 
@@ -98,25 +93,32 @@ class Diode(Modifier):
         good_prompts: list[str],
         bad_prompts: list[str],
         settings: DiodeSettings,
+        post_scales: list[dict] | None = None,
     ):
         super().__init__([])
         self.settings = settings
         layers = arch.get_layers(lm.model)
         self.n_layers = len(layers)
-        missing = [i for i, layer in enumerate(layers) if gated_mlp(layer) is None]
+        found = [arch.gated_mlp(layer) for layer in layers]
+        missing = [i for i, f in enumerate(found) if f is None]
         if missing:
             raise RuntimeError(
                 f"Diode needs a dense gated MLP (gate/up/down projections) in every layer; "
                 f"layers {missing[:8]} have none (MoE or other MLP type). Use --method abliteration or kcrn."
             )
         self.wrappers: list[DiodeMLP] = []
-        for layer in layers:
-            if not isinstance(layer.mlp, DiodeMLP):
-                layer.mlp = DiodeMLP(layer.mlp)
-            self.wrappers.append(layer.mlp)
+        for layer, (attr, mlp, names) in zip(layers, found):
+            current = getattr(layer, attr)
+            if not isinstance(current, DiodeMLP):
+                current = DiodeMLP(mlp)
+                setattr(layer, attr, current)
+            self.wrappers.append(current)
+        gate_name = found[0][2][0]
+        # Post-FFN norm (sandwich/post-norm models): the actuator must point along z *after* the norm.
+        self.post_scales = [ps[arch.MLP] for ps in post_scales] if post_scales else [None] * self.n_layers
         cfg = lm.model.config.get_text_config()
         self.rmul = float(getattr(cfg, "residual_multiplier", 1.0) or 1.0)
-        self.intermediate = int(self.wrappers[0].base.gate_proj.out_features)
+        self.intermediate = int(getattr(self.wrappers[0].base, gate_name).out_features)
         self.grow_by = 256 if settings.grow == "aligned" and self.intermediate % 256 == 0 else 1
         self.Z = refusal_dirs  # [n_layers + 1, hidden]
         self._fit(lm, good_prompts, bad_prompts)
@@ -228,7 +230,8 @@ class Diode(Modifier):
         gate[cd] -= kappa * theta / m
         up = torch.zeros_like(gate)
         up[cd] = 1.0
-        down = -(params["strength"] / (kappa * m * self.rmul)) * self.Z[layer + 1].float()
+        z = arch.actuator_direction(self.Z[layer + 1].float(), self.post_scales[layer])
+        down = -(params["strength"] / (kappa * m * self.rmul)) * z
         return gate, up, down
 
     def apply(self, params: dict[str, Any]) -> int:
@@ -260,24 +263,24 @@ class Diode(Modifier):
             if key.endswith("gate_up_proj.weight") and ".mlp." in key:
                 raise RuntimeError("Diode bake does not support fused gate_up_proj checkpoints yet.")
             return tensor, 0
-        layer, proj, kind = int(mt.group(1)), mt.group(2), mt.group(3)
+        layer, proj, kind = int(mt.group(1)), _ROLE[mt.group(2)], mt.group(3)
         if layer >= self.n_layers:
             return tensor, 0
         G = self.grow_by
         active = self._active(layer, ctx.params)
-        vecs = dict(zip(("gate_proj", "up_proj", "down_proj"), self.neuron(layer, ctx.params))) if active else None
+        vecs = dict(zip(("gate", "up", "down"), self.neuron(layer, ctx.params))) if active else None
         if kind == "bias":
-            if proj == "down_proj":
+            if proj == "down":
                 return tensor, 0
             return torch.cat((tensor, tensor.new_zeros(G))), 0
-        if proj in ("gate_proj", "up_proj"):  # [I, H] -> [I+G, H]
+        if proj in ("gate", "up"):  # [I, H] -> [I+G, H]
             extra = tensor.new_zeros(G, tensor.shape[1])
             if vecs is not None:
                 extra[0] = vecs[proj].to(tensor.dtype)
             return torch.cat((tensor, extra), 0), 1
         extra = tensor.new_zeros(tensor.shape[0], G)  # down_proj [H, I] -> [H, I+G]
         if vecs is not None:
-            extra[:, 0] = vecs["down_proj"].to(tensor.dtype)
+            extra[:, 0] = vecs["down"].to(tensor.dtype)
         return torch.cat((tensor, extra), 1), 1
 
     def bake_config(self, config: dict, params) -> dict:

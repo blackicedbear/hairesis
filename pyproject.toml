@@ -28,6 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+lora = ["peft>=0.17"]  # loading exported LoRA adapters (hairesis verify --lora)
 
 [project.scripts]
 hairesis = "hairesis.cli:main"

@@ -31,7 +31,7 @@ console = Console()
 
 _LAYER = re.compile(r"(?:^|\.)layers\.(\d+)\.")
 _SKIP = re.compile(r"(vision|visual|audio|image|mm_projector|multi_modal|speech)", re.I)
-_ATTN = re.compile(r"\.(self_attn|attn|attention|linear_attn)\.(o_proj|out_proj|dense)\.weight$")
+_ATTN = re.compile(r"\.(self_attn|attn|attention|linear_attn|conv|mamba|mixer)\.(o_proj|out_proj|dense)\.weight$")
 _MLP_DENSE = re.compile(r"\.(mlp|feed_forward)\.(down_proj|fc2|w2|c_proj|dense_4h_to_h)\.weight$")
 _SHARED = re.compile(r"\.(shared_experts?|shared_mlp)\.down_proj\.weight$")
 _EXPERT = re.compile(r"\.experts\.(\d+)\.(down_proj|w2|fc2)\.weight$")

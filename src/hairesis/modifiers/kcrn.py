@@ -33,7 +33,7 @@ import torch
 from rich.console import Console
 
 from ..config import KCRNSettings
-from ..model.arch import ATTN, MLP
+from ..model.arch import ATTN, MLP, writer_direction
 from ..model.capture import WriterKey, writer_inputs
 from ..model.loader import LoadedModel
 from .base import Modifier
@@ -138,8 +138,10 @@ class KCRN(Modifier):
         bad_prompts: list[str],
         settings: KCRNSettings,
         seed: int = 0,
+        post_scales: list[dict] | None = None,
     ):
         super().__init__(writers)
+        self.post_scales = post_scales
         self.settings = settings
         self.n_layers = refusal_dirs.shape[0] - 1
         self.R = refusal_dirs  # [n_layers + 1, hidden], unit; index l+1 = output of layer l
@@ -244,8 +246,11 @@ class KCRN(Modifier):
             return False
         return params["band_start"] * self.n_layers <= layer < params["band_end"] * self.n_layers + 1e-9
 
-    def _left(self, layer: int, WK: torch.Tensor, strength: float) -> torch.Tensor:
-        r = self.R[layer + 1].to(WK.device, WK.dtype)  # unit refusal direction
+    def _left(self, layer: int, component: str, WK: torch.Tensor, strength: float) -> torch.Tensor:
+        r = self.R[layer + 1]
+        if self.post_scales is not None:
+            r = writer_direction(r, self.post_scales[layer][component])
+        r = r.to(WK.device, WK.dtype)  # unit refusal direction in writer-output space
         return -strength * torch.outer(r, r @ WK)  # -s R Rᵀ W Kh   [out, rank]
 
     @staticmethod
@@ -261,7 +266,7 @@ class KCRN(Modifier):
             sol = self.solutions.get(key)
             if sol is None or not self.affects(w.layer, w.component, params):
                 continue
-            B = self._left(w.layer, sol.WK, params[w.component]["strength"])
+            B = self._left(w.layer, w.component, sol.WK, params[w.component]["strength"])
             if self._fro(sol.right, B) > self.settings.max_relative_update * sol.w_norm:
                 continue
             w.target.set_delta(sol.right, B)
@@ -275,7 +280,7 @@ class KCRN(Modifier):
         if sol is None or not self.affects(layer, component, params):
             return None
         Kh = sol.Kh.to(W.device)
-        B = self._left(layer, W @ Kh, params[component]["strength"])
+        B = self._left(layer, component, W @ Kh, params[component]["strength"])
         A = sol.right.to(W.device)
         if self._fro(A, B) > self.settings.max_relative_update * float(W.norm()):
             return None

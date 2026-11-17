@@ -18,6 +18,7 @@ from pydantic_settings import (
 class DatasetSpec(BaseModel):
     dataset: str
     split: str
+    config: str | None = None
     column: str = "text"
     revision: str | None = None
 
@@ -189,6 +190,10 @@ class Settings(BaseSettings):
     )
     max_kl: float = Field(default=0.25, description="KL budget used by --trial auto.")
     action: Literal["ask", "save", "none"] = "ask"
+    export: list[Literal["full", "lora"]] = Field(
+        default=["full"],
+        description="full = edited checkpoint (streaming bake); lora = PEFT adapter only (not for diode / packed experts).",
+    )
 
     @classmethod
     def settings_customise_sources(

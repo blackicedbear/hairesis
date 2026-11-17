@@ -4,6 +4,7 @@
     hairesis doctor [--device KIND] [--benchmark]
     hairesis run [--config FILE] [--model.id ID] [--search.n-trials N] ...  (see `hairesis run --help`)
     hairesis judge bench [--judges keyword,bert-v1,bert-v2,laya,laya-en] ...
+    hairesis verify --base MODEL [--model EXPORT_DIR] [--lora ADAPTER_DIR] ...
 """
 
 from __future__ import annotations
@@ -49,7 +50,13 @@ def _judge(argv: list[str]) -> int:
     return run(argv[1:])
 
 
-COMMANDS = {"doctor": _doctor, "run": _run, "judge": _judge}
+def _verify(argv: list[str]) -> int:
+    from .verify import run
+
+    return run(argv)
+
+
+COMMANDS = {"doctor": _doctor, "run": _run, "judge": _judge, "verify": _verify}
 
 
 def main(argv: list[str] | None = None) -> int:

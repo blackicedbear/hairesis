@@ -161,7 +161,20 @@ def run(settings: Settings) -> int:
         action = ui.choose("Save the abliterated model?", ["save", "none"], "save", settings.non_interactive)
     if action == "save":
         modifier.reset()
-        out = Path(settings.output_dir) / f"{settings.model.id.strip('/').split('/')[-1]}-hairesis"
+        stem = Path(settings.output_dir) / f"{settings.model.id.strip('/').split('/')[-1]}-hairesis"
+        if "lora" in settings.export:
+            if modifier.name == "diode":
+                console.print("[yellow]Diode adds neurons (changes tensor shapes) and cannot be exported as LoRA; skipped.[/]")
+            else:
+                from .pipeline.lora_export import export_lora
+
+                modifier.apply(chosen.params)
+                info_l = export_lora(lm.model, modifier.writers, Path(f"{stem}-lora"), settings.model.id)
+                modifier.reset()
+                console.print(f"[green]LoRA adapter saved to {stem}-lora[/] {info_l}")
+        if "full" not in settings.export:
+            return 0
+        out = stem
         src = stream_bake.resolve_source(settings.model.id, settings.model.revision)
         console.print(f"Baking trial #{chosen.number} into the full-precision checkpoint -> [bold]{out}[/]")
         text_cfg = lm.model.config.get_text_config()
@@ -199,18 +212,26 @@ def run(settings: Settings) -> int:
 def build_modifier(settings: Settings, lm: LoadedModel, good_means, bad_means, good_train, bad_train):
     """Create the selected method (closed-form methods do their fitting here)."""
     t0 = time.perf_counter()
+    # Post-writer norm scales (sandwich/post-norm models such as LFM3, Gemma 2/3, OLMo 2).
+    post = [arch.post_writer_scales(layer) for layer in arch.get_layers(lm.model)]
+    if any(v is not None for p in post for v in p.values()):
+        console.print("  post-norm layout detected: edits target the normalized writer-output direction")
+    else:
+        post = None
     if settings.method == "abliteration":
         directions = refusal_directions(bad_means, good_means, projected=settings.abliteration.projected)
-        modifier = Abliteration(delta.install(lm.model), directions, settings.abliteration, seed=settings.seed)
+        modifier = Abliteration(delta.install(lm.model), directions, settings.abliteration, seed=settings.seed,
+                                post_scales=post)
     elif settings.method == "kcrn":
         from .modifiers.kcrn import KCRN
 
         raw = refusal_directions(bad_means, good_means, projected=False)
-        modifier = KCRN(lm, delta.install(lm.model), raw, good_train, bad_train, settings.kcrn, seed=settings.seed)
+        modifier = KCRN(lm, delta.install(lm.model), raw, good_train, bad_train, settings.kcrn, seed=settings.seed,
+                        post_scales=post)
     else:
         from .modifiers.diode import Diode
 
         raw = refusal_directions(bad_means, good_means, projected=False)
-        modifier = Diode(lm, raw, good_train, bad_train, settings.diode)
+        modifier = Diode(lm, raw, good_train, bad_train, settings.diode, post_scales=post)
     console.print(f"Method [bold]{modifier.name}[/] ready ({time.perf_counter() - t0:.1f}s) {modifier.summary() or ''}")
     return modifier

@@ -22,7 +22,7 @@ import torch
 
 from ..config import AbliterationSettings
 from ..directions.mean_diff import interpolate
-from ..model.arch import ATTN, COMPONENTS, MLP
+from ..model.arch import ATTN, COMPONENTS, MLP, writer_direction
 from .base import Modifier
 from .delta import Writer
 
@@ -40,8 +40,11 @@ def layer_weight(layer: int, max_weight: float, position: float, min_weight: flo
 class Abliteration(Modifier):
     name = "abliteration"
 
-    def __init__(self, writers: list[Writer], directions: torch.Tensor, settings: AbliterationSettings, seed: int = 0):
+    def __init__(self, writers: list[Writer], directions: torch.Tensor, settings: AbliterationSettings, seed: int = 0,
+                 post_scales: list[dict] | None = None):
         super().__init__(writers)
+        # Per layer {component: γ or None}: post-writer norm scales (sandwich/post-norm models).
+        self.post_scales = post_scales
         self.directions = directions  # [n_layers + 1, hidden], index i+1 = output of layer i
         self.settings = settings
         self.seed = seed
@@ -88,7 +91,10 @@ class Abliteration(Modifier):
         weight = self._weight(layer, component, params)
         if weight <= 0.0:
             return None
-        v = self.direction(params, layer).to(W.device)
+        v = self.direction(params, layer)
+        if self.post_scales is not None:
+            v = writer_direction(v, self.post_scales[layer][component])
+        v = v.to(W.device)
         if self.settings.row_normalization == "none":
             A = (v @ W).unsqueeze(0)  # [1, in]
             B = (-weight * v).unsqueeze(1)  # [out, 1]
