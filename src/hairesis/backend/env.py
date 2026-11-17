@@ -21,6 +21,9 @@ def _vendor_hint() -> str:
 
 def configure_process_env() -> None:
     vendor = _vendor_hint()
+    if vendor == "nvidia":
+        # Required by cuBLAS for deterministic GEMMs (see seed_everything).
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     if vendor in ("nvidia", "amd"):
         # Reduces fragmentation with many differently-sized tensors (CUDA and
         # recent HIP allocators). The XPU allocator does not support it.
@@ -29,7 +32,13 @@ def configure_process_env() -> None:
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 
-def seed_everything(seed: int) -> None:
+def seed_everything(seed: int, deterministic: bool = True) -> None:
+    """Seed all RNGs and (by default) request deterministic kernels.
+
+    Without deterministic mode the same forward pass on Intel XPU differed run to
+    run (bf16, ~1 ulp), which flipped KCRN writers at the condition safeguard.
+    ``warn_only`` keeps ops without a deterministic variant working (with a warning).
+    """
     import random
 
     import numpy as np
@@ -40,3 +49,4 @@ def seed_everything(seed: int) -> None:
     # torch.manual_seed seeds the CPU and every initialized accelerator
     # (CUDA/ROCm, XPU, MPS) in current PyTorch versions.
     torch.manual_seed(seed)
+    torch.use_deterministic_algorithms(deterministic, warn_only=True)

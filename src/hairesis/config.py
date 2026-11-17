@@ -203,6 +203,7 @@ class Settings(BaseSettings):
 
     device: str | None = Field(default=None, description="Force a backend: cuda|rocm|xpu|mps|cpu.")
     seed: int = 42
+    deterministic: bool = Field(default=True, description="Deterministic kernels (reproducible fits across runs).")
     batch_size: int = Field(default=0, description="0 = automatic.")
     max_batch_size: int = 64
     capture_batch_size: int = Field(

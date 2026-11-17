@@ -32,7 +32,7 @@ def run(settings: Settings) -> int:
     if not settings.model.id:
         console.print("[red]No model given.[/] Use --model.id <hf-id-or-path> or set it in hairesis.toml.")
         return 1
-    hb.seed_everything(settings.seed)
+    hb.seed_everything(settings.seed, settings.deterministic)
     backend = hb.detect(settings.device)
     console.rule(f"[bold]Hairesis[/] | {settings.model.id}")
     console.print(f"Backend: {backend.describe()} ({backend.device_count} device(s))")
