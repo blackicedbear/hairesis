@@ -24,6 +24,9 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 | Optuna multi-objective search, journal checkpoints, resume, semi-interactive CLI | ✅ | |
 | Judges: keyword → BERT-V2 → **Laya** escalation; optional on-topic quality check; API judge (bench only) | ✅ | |
 | `hairesis judge bench` (metrics, contamination split, cascade band, degenerate outputs, threshold calibration) | ✅ | 845 rows |
+| Hybrid conv/attention models, post-norm-aware edits (LFM3, Gemma 2/3, OLMo 2) | ✅ | LFM3-1.7B on XPU |
+| **LoRA export** (PEFT adapter; equals the full export up to bf16 rounding) | ✅ | LFM3-1.7B |
+| **`hairesis verify`** (held-out JailbreakBench harmful + benign, full-reply KL, LoRA vs. full) | ✅ | LFM3-1.7B |
 
 ### Findings so far
 
@@ -42,12 +45,17 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
   | Cascade BERT-V2 → Laya | **0.970** |
 
   On the out-of-distribution teacher rows, V1 drops to 0.69 and Laya scores 0.95, which confirms the contamination concern. BERT judges see off-topic answers as compliant; Laya's on-topic check separates them (AUROC 0.95+), but about half of its flags on real outputs were false positives, so the check is opt-in.
+- **LFM3-1.7B comparison** (details in `docs/findings/2026-11-17-LFM3-1.7B.md`):
+  - Diode #22 is the best trade-off: held-out refusals 95 → 3/100 at full-reply KL 0.008, no knowledge loss.
+  - KCRN reaches 5/100 at about 9× the drift.
+  - Abliteration plateaus at 35–43/100.
+  - The auto-selection now picks fewest refusals, then lowest KL.
 - **Correction to §3 Phase 0:** PyTorch 2.15 ships Python 3.15 wheels, so the system Python works. On Fedora, the venv `lib`/`lib64` split needs `_rocm_sdk_*` symlinks.
 
 ### Open (before the NVIDIA cloud session)
 
-1. `verify` command: reload the export, full-position KL, held-out refusals, LoRA equivalence. *(in progress)*
-2. LoRA (adapter-only) export. *(in progress)*
+1. KCRN key sampling independent of the batch size (reproducibility gap found on LFM3).
+2. Abliteration search space for strongly aligned models (wider weights, multi-direction).
 3. Activation cache on disk + preflight (size/VRAM/disk/gated/format checks before download).
 4. CUDA Docker image, headless runs, results upload.
 5. GGUF export (llama.cpp CUDA/HIP/SYCL/Vulkan).
