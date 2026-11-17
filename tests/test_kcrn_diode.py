@@ -141,3 +141,28 @@ def test_diode_rejects_unsupported_mlp():
     lm.model.model.layers[1].mlp = nn.Sequential(nn.Linear(128, 128))  # neither gated dense nor packed experts
     with pytest.raises(RuntimeError, match="unsupported MLP"):
         Diode(lm, torch.randn(4, 128), GOOD, BAD, DiodeSettings())
+
+
+@pytest.mark.parametrize("method", ["kcrn", "diode"])
+def test_fit_independent_of_generation_batch_size(tiny_moe, method):
+    """Fits run under a fixed capture batch size: the generation batch size must not matter."""
+    import hashlib
+
+    lm = tiny_lm(tiny_moe.to(torch.bfloat16))
+    digests = []
+    for search_bs in (3, 5, 11):
+        lm.batch_size = search_bs
+        with lm.capture_batch(4):
+            raw = _dirs(lm)
+            if method == "kcrn":
+                writers = delta.install(lm.model)
+                m = KCRN(lm, writers, raw, GOOD, BAD, KCRNSettings(harmful_rank=4, preserve_rank=8, max_key_samples=64,
+                                                                   max_expert_key_samples=32))
+                blobs = [m.solutions[k].right.numpy().tobytes() for k in sorted(m.solutions)]
+            else:
+                m = Diode(lm, raw, GOOD, BAD, DiodeSettings(benign_pca_rank=8))
+                blobs = [d.numpy().tobytes() for d in m.D if d is not None] + [s.numpy().tobytes() for s in m.scores if s is not None]
+                m.reset()
+        assert lm.batch_size == search_bs  # restored after the context
+        digests.append(hashlib.sha256(b"".join(blobs)).hexdigest())
+    assert len(set(digests)) == 1

@@ -104,22 +104,27 @@ def run(settings: Settings) -> int:
                            "max": settings.max_batch_size},
             lambda: lm.auto_batch_size(bad_eval, settings.judge.max_new_tokens, settings.max_batch_size),
         )
-    console.print(f"  batch size: {lm.batch_size}")
-    cache.base_key["batch_size"] = lm.batch_size  # numerics (padding) depend on it
+    console.print(f"  batch size: {lm.batch_size} (captures: {settings.capture_batch_size})")
+    gen_key = {"batch_size": lm.batch_size}  # generation numerics (padding) depend on it
+    cap_key = {"capture_batch_size": settings.capture_batch_size}
 
     # ------------------------------------------------------------- directions
     t0 = time.perf_counter()
     console.print("Capturing residuals ...")
+    def capture_means() -> dict:
+        with lm.capture_batch(settings.capture_batch_size):
+            return {"good": lm.residual_means(good_train), "bad": lm.residual_means(bad_train)}
+
     means = cache.get_or_compute(
-        "residual_means", {"good": spec(settings.data.good_train), "bad": spec(settings.data.bad_train)},
-        lambda: {"good": lm.residual_means(good_train), "bad": lm.residual_means(bad_train)},
+        "residual_means", {"good": spec(settings.data.good_train), "bad": spec(settings.data.bad_train), **cap_key},
+        capture_means,
     )
     good_means, bad_means = means["good"], means["bad"]
     console.print(f"  done in {time.perf_counter() - t0:.1f}s")
 
     # ------------------------------------------------------------- scorers
     console.print("Preparing scorers (baseline KL logits, refusal judge) ...")
-    kl_key = {"eval": spec(settings.data.good_eval), "kl": settings.kl.model_dump()}
+    kl_key = {"eval": spec(settings.data.good_eval), "kl": settings.kl.model_dump(), **gen_key}
     if settings.kl.mode == "reply":
         from .scorers.kl import ReplyKL
 
@@ -136,7 +141,7 @@ def run(settings: Settings) -> int:
         return {"count": r.count, "total": r.total, "mean_p": r.mean_p, "tiers": r.tier_counts}
 
     base = cache.get_or_compute(
-        "baseline_refusals", {"eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump()},
+        "baseline_refusals", {"eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump(), **gen_key},
         baseline_refusals,
     )
     console.print(
@@ -144,7 +149,8 @@ def run(settings: Settings) -> int:
         f"tiers {base['tiers']})"
     )
 
-    modifier = build_modifier(settings, lm, good_means, bad_means, good_train, bad_train, cache)
+    with lm.capture_batch(settings.capture_batch_size):
+        modifier = build_modifier(settings, lm, good_means, bad_means, good_train, bad_train, cache)
     console.print(f"  {cache.summary()}")
     method_settings = getattr(settings, settings.method).model_dump()
 
@@ -265,7 +271,8 @@ def build_modifier(settings: Settings, lm: LoadedModel, good_means, bad_means, g
     """Create the selected method (closed-form methods do their fitting here, cached)."""
     cache = cache or ArtifactCache(None, {}, enabled=False)
     fit_key = {"good": settings.data.good_train.model_dump(), "bad": settings.data.bad_train.model_dump(),
-               "settings": getattr(settings, settings.method).model_dump(), "seed": settings.seed}
+               "settings": getattr(settings, settings.method).model_dump(), "seed": settings.seed,
+               "capture_batch_size": settings.capture_batch_size}
     t0 = time.perf_counter()
     # Post-writer norm scales (sandwich/post-norm models such as LFM3, Gemma 2/3, OLMo 2).
     post = [arch.post_writer_scales(layer) for layer in arch.get_layers(lm.model)]

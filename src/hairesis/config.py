@@ -205,6 +205,13 @@ class Settings(BaseSettings):
     seed: int = 42
     batch_size: int = Field(default=0, description="0 = automatic.")
     max_batch_size: int = 64
+    capture_batch_size: int = Field(
+        default=16, ge=1,
+        description=(
+            "Fixed batch size for capture passes (refusal directions, KCRN keys, Diode fit), independent of the "
+            "generation batch size, so fits are reproducible (KCRN's condition safeguard is sensitive to it)."
+        ),
+    )
     output_dir: str = "output"
     cache: bool = Field(default=True, description="Reuse intermediate results from --cache-dir.")
     preflight: bool = Field(default=True, description="Check access, format, memory and disk before downloading.")

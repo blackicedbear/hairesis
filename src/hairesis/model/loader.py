@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -108,6 +109,18 @@ class LoadedModel:
                 model = None  # type: ignore[assignment]
                 hb.empty_cache(backend)
         raise RuntimeError(f"Could not load {model_id} with any dtype in {list(dtypes)}") from last_error
+
+    @contextlib.contextmanager
+    def capture_batch(self, size: int):
+        """Temporarily use a fixed batch size. Capture passes (directions, KCRN keys, Diode
+        fit) run with one fixed size, so their results do not depend on the generation
+        batch size (left-padding changes bf16 numerics and the sampling order)."""
+        old = self.batch_size
+        self.batch_size = size
+        try:
+            yield self
+        finally:
+            self.batch_size = old
 
     # ---------------------------------------------------------------- prompts
     @property
