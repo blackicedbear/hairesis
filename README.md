@@ -4,7 +4,7 @@
 
 Vendor-neutral abliteration for open-weight LLMs. Hairesis runs on **NVIDIA (CUDA), AMD (ROCm) and Intel (XPU)** GPUs, plus CPU and Apple MPS as best-effort.
 
-It combines ideas from heretic, a heretic fork, apostate and blasphemer; see `NOTICE`. The design and roadmap are in `../CONCEPT_AND_PLAN.md`.
+It combines ideas from heretic, a heretic fork, apostate and blasphemer; see `NOTICE`. The design, roadmap and current status are in `docs/CONCEPT_AND_PLAN.md`.
 
 > **Status: prototype (0.1.0.dev0).**
 >
