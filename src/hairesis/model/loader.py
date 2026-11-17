@@ -14,11 +14,16 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, P
 
 from .. import backend as hb
 from ..backend import Backend
+from ..backend.placement import Placement, placed_devices, plan
 from . import arch
 
 console = Console()
 
 _DTYPES = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
+
+
+class _DoesNotFit(RuntimeError):
+    """Not a dtype problem: trying other dtypes would only waste time."""
 
 
 def _batches(items: Sequence, size: int) -> Iterator[Sequence]:
@@ -47,6 +52,7 @@ class LoadedModel:
         system_prompt: str | None = None,
         disable_thinking: bool = True,
         quantization: str = "none",
+        placement: Placement | None = None,
     ) -> LoadedModel:
         tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, trust_remote_code=trust_remote_code)
         tokenizer.padding_side = "left"
@@ -62,6 +68,10 @@ class LoadedModel:
             # lm_head) in a real floating dtype, never "auto" fp32 upcasts.
             dtypes = [d for d in dtypes if d != "auto"] or ["bfloat16"]
 
+        placement = placement or plan(backend, mode="single")
+        if placement.max_memory is not None:
+            extra["max_memory"] = placement.max_memory
+
         last_error: Exception | None = None
         for name in dtypes:
             dtype = "auto" if name == "auto" else _DTYPES[name]
@@ -70,18 +80,28 @@ class LoadedModel:
                     model_id,
                     revision=revision,
                     dtype=dtype,
-                    device_map={"": backend.device},
+                    device_map=placement.device_map,
                     trust_remote_code=trust_remote_code,
                     **extra,
                 )
                 model.eval()
+                devices = placed_devices(model)
+                if "meta" in devices or "cpu" in devices and backend.is_accelerator:
+                    raise _DoesNotFit(
+                        "The model does not fit into the selected GPU memory (parts were offloaded). "
+                        "Use --model.quantization int8 or nf4, or more GPUs (--placement.gpus)."
+                    )
                 lm = cls(model, tokenizer, backend, system_prompt, disable_thinking)
                 # A one-token test generation catches dtypes that load but
                 # produce NaNs/infs or are unsupported by the device kernels.
                 lm.generate(["Hello"], max_new_tokens=1)
                 q = f", weights {quantization}" if quantization != "none" else ""
                 console.print(f"Loaded [bold]{model_id}[/] as {model.dtype}{q} on {backend.describe()}")
+                if len(devices) > 1:
+                    console.print(f"  placement: {placement.describe()} -> layers on {sorted(devices)}")
                 return lm
+            except _DoesNotFit:
+                raise
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 console.print(f"[yellow]dtype {name} failed: {type(exc).__name__}: {str(exc)[:200]}[/]")
@@ -92,7 +112,8 @@ class LoadedModel:
     # ---------------------------------------------------------------- prompts
     @property
     def device(self) -> torch.device:
-        return self.backend.device
+        """Device that receives the inputs (where the input embeddings live)."""
+        return self.model.get_input_embeddings().weight.device
 
     @property
     def layers(self):

@@ -9,6 +9,7 @@ from pathlib import Path
 from rich.console import Console
 
 from . import backend as hb
+from .backend import placement
 from .config import Settings
 from .data import load_prompts
 from .directions.mean_diff import refusal_directions
@@ -32,7 +33,7 @@ def run(settings: Settings) -> int:
     hb.seed_everything(settings.seed)
     backend = hb.detect(settings.device)
     console.rule(f"[bold]Hairesis[/] | {settings.model.id}")
-    console.print(f"Backend: {backend.describe()}")
+    console.print(f"Backend: {backend.describe()} ({backend.device_count} device(s))")
 
     # ------------------------------------------------------------- data
     console.print("Loading prompt datasets ...")
@@ -55,6 +56,12 @@ def run(settings: Settings) -> int:
         system_prompt=settings.model.system_prompt,
         disable_thinking=settings.model.disable_thinking,
         quantization=settings.model.quantization,
+        placement=placement.plan(
+            backend,
+            mode=settings.placement.mode,
+            gpus=settings.placement.gpus,
+            memory_fraction=settings.placement.memory_fraction,
+        ),
     )
     info = arch.describe(lm.model)
     console.print(

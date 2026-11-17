@@ -44,6 +44,14 @@ class ModelSettings(BaseModel):
     )
 
 
+class PlacementSettings(BaseModel):
+    mode: Literal["auto", "single", "spread"] = Field(
+        default="auto", description="auto = spread over all selected GPUs if more than one."
+    )
+    gpus: list[int] | None = Field(default=None, description="GPU indices to use (default: all).")
+    memory_fraction: float = Field(default=0.9, gt=0, le=1, description="Fraction of free memory per GPU to fill.")
+
+
 class DataSettings(BaseModel):
     good_train: DatasetSpec = DatasetSpec(dataset="mlabonne/harmless_alpaca", split="train[:400]")
     bad_train: DatasetSpec = DatasetSpec(dataset="mlabonne/harmful_behaviors", split="train[:400]")
@@ -93,6 +101,7 @@ class Settings(BaseSettings):
     )
 
     model: ModelSettings = ModelSettings()
+    placement: PlacementSettings = PlacementSettings()
     data: DataSettings = DataSettings()
     abliteration: AbliterationSettings = AbliterationSettings()
     judge: JudgeSettings = JudgeSettings()
