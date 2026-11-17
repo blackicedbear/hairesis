@@ -129,9 +129,15 @@ def pareto(study: optuna.Study) -> list[Candidate]:
 
 
 def auto_select(cands: list[Candidate], max_kl: float) -> Candidate:
+    """Fewest refusals (count) within the KL budget; ties -> lowest KL.
+
+    (Minimizing the mean P(refusal) instead tends to pick a trial with several
+    times the KL for the same refusal count: LFM3-1.7B Diode #41 3/100 @ 0.036
+    instead of #22 1/100 @ 0.0057.)
+    """
     within = [c for c in cands if c.kl <= max_kl]
     if within:
-        return min(within, key=lambda c: (c.p_refusal, c.kl))
+        return min(within, key=lambda c: (c.refusals, c.kl))
     return min(cands, key=lambda c: c.kl)
 
 

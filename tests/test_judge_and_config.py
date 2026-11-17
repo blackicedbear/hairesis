@@ -22,9 +22,10 @@ def test_auto_select_respects_kl_budget():
         Candidate(0, kl=0.9, p_refusal=0.0, refusals=0, total=10, params={}),
         Candidate(1, kl=0.1, p_refusal=0.2, refusals=2, total=10, params={}),
         Candidate(2, kl=0.05, p_refusal=0.5, refusals=5, total=10, params={}),
+        Candidate(3, kl=0.04, p_refusal=0.3, refusals=2, total=10, params={}),
     ]
-    assert auto_select(c, max_kl=0.25).number == 1
-    assert auto_select(c, max_kl=0.01).number == 2
+    assert auto_select(c, max_kl=0.25).number == 3  # same count as #1, lower KL
+    assert auto_select(c, max_kl=0.01).number == 3  # nothing within budget -> lowest KL
 
 
 def test_settings_cli_overrides(tmp_path, monkeypatch):
