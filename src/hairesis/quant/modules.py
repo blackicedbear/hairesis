@@ -80,6 +80,11 @@ class PackedExperts:
         # When set, called as recorder(expert, inputs[n, in]) for every expert
         # matmul (used to capture per-expert input keys, e.g. for KCRN).
         self.recorder = None
+        # Diode on MoE: one extra neuron appended to *every* expert on access.
+        # role "gate_up_proj": neuron = (gate_row [H], up_row [H]); role "down_proj": neuron = down_col [H].
+        self.role = "down_proj"
+        self.concatenated = True  # gate_up layout: [gate; up] halves (False: interleaved rows)
+        self.neuron = None
 
     # --- tensor-like surface used by transformers code -----------------
     @property
@@ -108,9 +113,26 @@ class PackedExperts:
             A, B = d
             delta = (B @ A).to(w.dtype)
             w = w + (delta.T if self.transposed else delta)
+        if self.neuron is not None:
+            w = self._with_neuron(w)
         if self.recorder is not None:
             return _RecordingWeight(w, self.recorder, e)
         return w
+
+    def _with_neuron(self, w: torch.Tensor) -> torch.Tensor:
+        """Append the Diode neuron to one expert's weight (same layout the bake writes)."""
+        if self.transposed:  # work in (out, in) orientation
+            return self._with_neuron_rows(w.T).T
+        return self._with_neuron_rows(w)
+
+    def _with_neuron_rows(self, w: torch.Tensor) -> torch.Tensor:
+        if self.role == "down_proj":  # [H, I] -> [H, I+1]
+            return torch.cat((w, self.neuron.to(w.device, w.dtype)[:, None]), dim=1)
+        g, u = (t.to(w.device, w.dtype)[None] for t in self.neuron)
+        if self.concatenated:  # [gate(I); up(I)] -> [gate(I+1); up(I+1)]
+            half = w.shape[0] // 2
+            return torch.cat((w[:half], g, w[half:], u), dim=0)
+        return torch.cat((w, g, u), dim=0)  # interleaved gate/up rows
 
     # --- expert-level weight access for modifiers ----------------------
     @property
@@ -182,6 +204,13 @@ def is_experts_module(module: nn.Module) -> bool:
 PACKED_PARAMS = ("gate_up_proj", "down_proj")
 
 
+def make_packed(module: nn.Module, name: str, store, compute_dtype: torch.dtype) -> PackedExperts:
+    p = PackedExperts(store, bool(module.is_transposed), compute_dtype)
+    p.role = name
+    p.concatenated = bool(getattr(module, "is_concatenated", True))
+    return p
+
+
 def wrap_experts(module: nn.Module, compute_dtype: torch.dtype) -> None:
     """Replace a (non-quantized) experts module's packed Parameters by PackedExperts (idempotent)."""
     for name in PACKED_PARAMS:
@@ -190,7 +219,7 @@ def wrap_experts(module: nn.Module, compute_dtype: torch.dtype) -> None:
             continue
         tensor = current.data if isinstance(current, nn.Parameter) else current
         del module._parameters[name]
-        object.__setattr__(module, name, PackedExperts(tensor, bool(module.is_transposed), compute_dtype))
+        object.__setattr__(module, name, make_packed(module, name, tensor, compute_dtype))
 
 
 def unwrap_experts(module: nn.Module, merge_deltas: bool) -> int:

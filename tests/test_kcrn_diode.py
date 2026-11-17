@@ -109,7 +109,7 @@ def test_diode_neuron_is_conditional():
     assert fire > 50 * quiet
 
 
-@pytest.mark.parametrize("grow,intermediate,expected_growth", [("one", 128, 1), ("aligned", 256, 256), ("aligned", 128, 1)])
+@pytest.mark.parametrize("grow,intermediate,expected_growth", [("one", 128, 1), ("aligned", 256, 256), ("aligned", 128, 128), ("aligned", 100, 4)])
 def test_diode_bake_matches_runtime(tmp_path, grow, intermediate, expected_growth):
     torch.manual_seed(0)
     cfg = LlamaConfig(vocab_size=128, hidden_size=64, intermediate_size=intermediate, num_hidden_layers=6,
@@ -134,7 +134,10 @@ def test_diode_bake_matches_runtime(tmp_path, grow, intermediate, expected_growt
     assert ((baked - runtime).norm() / runtime.norm()) < 0.02
 
 
-def test_diode_rejects_moe():
+def test_diode_rejects_unsupported_mlp():
+    import torch.nn as nn
+
     lm = tiny_lm(make_tiny_moe())
-    with pytest.raises(RuntimeError, match="dense gated MLP"):
+    lm.model.model.layers[1].mlp = nn.Sequential(nn.Linear(128, 128))  # neither gated dense nor packed experts
+    with pytest.raises(RuntimeError, match="unsupported MLP"):
         Diode(lm, torch.randn(4, 128), GOOD, BAD, DiodeSettings())

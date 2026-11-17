@@ -19,7 +19,7 @@ from transformers.quantizers.quantizers_utils import get_module_from_name
 from transformers.utils.quantization_config import QuantizationConfigMixin
 
 from .formats import FORMATS, bits_per_weight, quantize
-from .modules import PACKED_PARAMS, PackedExperts, QuantLinear, is_experts_module
+from .modules import PACKED_PARAMS, PackedExperts, QuantLinear, is_experts_module, make_packed
 
 METHOD = "hairesis"
 MIN_DIM = 64  # tiny projections (routers, shared-expert gates) stay unquantized
@@ -133,7 +133,7 @@ class HairesisHfQuantizer(HfQuantizer):
                     continue
                 q = QTensor(fmt, data.data, scale, shape)
                 del module._parameters[p]
-                object.__setattr__(module, p, PackedExperts(q, bool(module.is_transposed), dtype))
+                object.__setattr__(module, p, make_packed(module, p, q, dtype))
         if missing:
             raise RuntimeError(f"Quantization incomplete, no quantized data for: {missing[:5]} ...")
         _set_eager_experts(model)

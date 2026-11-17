@@ -101,7 +101,10 @@ class DiodeSettings(BaseModel):
     benign_pca_rank: int = Field(default=64, ge=0, description="Benign principal directions removed from the detector.")
     grow: Literal["aligned", "one"] = Field(
         default="aligned",
-        description="aligned: grow the MLP by 256 (1 active neuron) to keep GGUF K-quant alignment; one: by 1.",
+        description=(
+            "aligned: grow each MLP by gcd(width, 256) (1 active neuron, rest zero) so the width keeps its alignment "
+            "(GGUF K-quants, MoE grouped_mm kernels); one: by 1 (8 for MoE experts, which need 16-byte rows)."
+        ),
     )
     strength_range: tuple[float, float] = (1.0, 12.0)
 
