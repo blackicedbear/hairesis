@@ -87,7 +87,12 @@ def run(settings: Settings) -> int:
 
     # ------------------------------------------------------------- scorers
     console.print("Preparing scorers (baseline KL logits, refusal judge) ...")
-    kl = FirstTokenKL(lm, good_eval)
+    if settings.kl.mode == "reply":
+        from .scorers.kl import ReplyKL
+
+        kl = ReplyKL(lm, good_eval, settings.kl.reply_tokens)
+    else:
+        kl = FirstTokenKL(lm, good_eval)
     refusals = RefusalScorer(lm, bad_eval, settings.judge)
     base = refusals.score()
     console.print(
@@ -107,6 +112,7 @@ def run(settings: Settings) -> int:
         "method": settings.method,
         "method_settings": method_settings,
         "judge": settings.judge.model_dump(),
+        "kl": settings.kl.model_dump(),
         "seed": settings.seed,
     }
     path, name = st.study_path(settings.search.checkpoint_dir, settings.model.id, fingerprint)
@@ -198,7 +204,7 @@ def run(settings: Settings) -> int:
             "method": modifier.name,
             "trial": chosen.number,
             "params": chosen.params,
-            "scores": {"kl_first_token": chosen.kl, "p_refusal": chosen.p_refusal,
+            "scores": {f"kl_{settings.kl.mode}": chosen.kl, "p_refusal": chosen.p_refusal,
                        "refusals": chosen.refusals, "total": chosen.total},
             "baseline": {"refusals": base.count, "total": base.total, "p_refusal": base.mean_p},
             "edited_tensors": edited,

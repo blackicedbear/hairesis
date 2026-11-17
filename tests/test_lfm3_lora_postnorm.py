@@ -173,3 +173,18 @@ def test_classify_conv_writer_key():
     info = stream_bake.classify("model.layers.0.conv.out_proj.weight", 4)
     assert info == stream_bake.KeyInfo(0, arch.ATTN, "linear")
     assert stream_bake.classify("model.layers.0.conv.conv.weight", 4) is None
+
+
+def test_reply_kl_scorer(lfm3_dir):
+    from hairesis.scorers.kl import ReplyKL
+
+    lm = tiny_lm(_load(lfm3_dir).float())
+    lm.tokenizer = type("T", (), {"pad_token_id": 0, "eos_token_id": 2})()
+    kl = ReplyKL(lm, GOOD[:6], n_tokens=6)
+    assert kl.score() < 1e-3  # unchanged model (fp16-cached baseline)
+    writers = delta.install(lm.model)
+    raw = refusal_directions(lm.residual_means(BAD), lm.residual_means(GOOD), projected=False)
+    comp = {"max_weight": 1.5, "max_weight_position": 1.5, "min_weight": 1.5, "min_weight_distance": 4.0}
+    Abliteration(writers, raw, AbliterationSettings(), post_scales=_post(lm.model)).apply(
+        {"direction_scope": "global", "direction_index": 1.5, arch.ATTN: comp, arch.MLP: comp})
+    assert kl.score() > 1e-3

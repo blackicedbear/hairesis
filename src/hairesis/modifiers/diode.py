@@ -250,7 +250,8 @@ class Diode(Modifier):
 
     # ------------------------------------------------------------------- fit
     @torch.inference_mode()
-    def _capture(self, lm: LoadedModel, prompts, on_batch) -> None:
+    def _capture(self, lm: LoadedModel, prompts, on_batch, responses=None) -> None:
+        """Run the prompts (optionally followed by given responses) and hand the MLP inputs to on_batch."""
         current: dict[int, torch.Tensor] = {}
         handles = []
         for li in self.active_layers:
@@ -259,8 +260,12 @@ class Diode(Modifier):
                 current[li] = x.detach()
             handles.append(self.sites[li].hook_module.register_forward_pre_hook(hook, with_kwargs=True))
         try:
-            for batch in _batches(list(prompts), lm.batch_size):
-                enc = lm._encode(batch)
+            for start in range(0, len(prompts), lm.batch_size):
+                batch = list(prompts[start : start + lm.batch_size])
+                if responses is None:
+                    enc = lm._encode(batch)
+                else:
+                    enc = lm.encode_with_responses(batch, responses[start : start + lm.batch_size])
                 current.clear()
                 lm.model(**enc, use_cache=False)
                 on_batch(current, enc["attention_mask"])
@@ -291,6 +296,21 @@ class Diode(Modifier):
         console.print(f"Diode: capturing MLP inputs ({kinds['dense']} dense, {kinds['experts']} MoE layers) ...")
         self._capture(lm, bad, collect_last(last_h))
         self._capture(lm, good, collect_benign)
+        # Benign *answer* tokens: the neuron also sees them during generation, so the
+        # threshold and the constant dimension must be calibrated on them too.
+        n_resp = min(self.settings.calibration_responses, len(good)) if lm.tokenizer is not None else 0
+        resp_prompts, responses = [], None
+        if n_resp:
+            resp_prompts = list(good[:n_resp])
+            responses = lm.generate(resp_prompts, max_new_tokens=self.settings.response_tokens)
+
+            def collect_stats_only(cur, mask):
+                for li, x in cur.items():
+                    rows = x[mask.to(x.device).bool()].double()
+                    s = (rows.sum(0).cpu(), (rows * rows).sum(0).cpu(), rows.shape[0])
+                    stats[li] = (stats[li][0] + s[0], stats[li][1] + s[1], stats[li][2] + s[2])
+
+            self._capture(lm, resp_prompts, collect_stats_only, responses=responses)
 
         k = self.settings.benign_pca_rank
         self.D: list = [None] * L
@@ -320,7 +340,10 @@ class Diode(Modifier):
                 scores[li].append((rows @ self.D[li].to(rows.device)).cpu())
 
         self._capture(lm, good, collect_scores)
+        if n_resp:
+            self._capture(lm, resp_prompts, collect_scores, responses=responses)
         self.scores = [torch.cat(s).sort().values if s else None for s in scores]
+        self.calibrated_on_responses = n_resp
         n_act = len(self.active_layers)
         bad_cv = sum(cv > 0.25 for cv in self.cd_cv)
         console.print(
@@ -515,4 +538,5 @@ class Diode(Modifier):
             "residual_multiplier": self.rmul,
             "constant_dim_cv_median": sorted(self.cd_cv)[n_act // 2],
             "benign_positions": int(self.scores[self.active_layers[0]].numel()),
+            "calibrated_on_responses": getattr(self, "calibrated_on_responses", 0),
         }

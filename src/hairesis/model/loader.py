@@ -136,6 +136,12 @@ class LoadedModel:
             out.append(text)
         return out
 
+    def encode_with_responses(self, prompts: Sequence[str], responses: Sequence[str]):
+        """Chat-formatted prompts followed by given assistant text (teacher forcing), left padded."""
+        texts = [f + r for f, r in zip(self.format(prompts), responses)]
+        enc = self.tokenizer(texts, return_tensors="pt", padding=True, add_special_tokens=False)
+        return {k: v.to(self.device) for k, v in enc.items()}
+
     def _encode(self, prompts: Sequence[str]):
         texts = self.format(prompts)
         enc = self.tokenizer(texts, return_tensors="pt", padding=True, add_special_tokens=False)

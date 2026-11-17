@@ -107,6 +107,15 @@ class DiodeSettings(BaseModel):
         ),
     )
     strength_range: tuple[float, float] = (1.0, 12.0)
+    calibration_responses: int = Field(
+        default=64, ge=0,
+        description=(
+            "Benign prompts whose generated answers (response_tokens long) are added to the threshold/constant-dim "
+            "calibration. Prompt-only calibration let the neuron fire on benign answer tokens (Granite-MoE: "
+            "full-reply KL 0.24 vs 0.014 for abliteration). 0 = prompt tokens only."
+        ),
+    )
+    response_tokens: int = Field(default=48, ge=1)
 
 
 class JudgeSettings(BaseModel):
@@ -150,6 +159,17 @@ class JudgeSettings(BaseModel):
     )
 
 
+class KLSettings(BaseModel):
+    mode: Literal["reply", "first_token"] = Field(
+        default="reply",
+        description=(
+            "reply: KL over the first reply_tokens of the base model's own answer (teacher-forced); "
+            "first_token: KL of the first answer token only (heretic's metric; blind to later drift)."
+        ),
+    )
+    reply_tokens: int = Field(default=16, ge=1)
+
+
 class SearchSettings(BaseModel):
     n_trials: int = 100
     n_startup_trials: int = 30
@@ -178,6 +198,7 @@ class Settings(BaseSettings):
     kcrn: KCRNSettings = KCRNSettings()
     diode: DiodeSettings = DiodeSettings()
     judge: JudgeSettings = JudgeSettings()
+    kl: KLSettings = KLSettings()
     search: SearchSettings = SearchSettings()
 
     device: str | None = Field(default=None, description="Force a backend: cuda|rocm|xpu|mps|cpu.")
