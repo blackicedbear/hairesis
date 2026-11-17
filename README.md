@@ -97,7 +97,7 @@ hairesis run --model.id <model> --method diode
 |---|---|---|---|
 | `abliteration` (heretic) | Rank-1 projection of the refusal direction out of `o_proj`/`down_proj` (+ every MoE expert) | Direction (global/per layer), per-component layer kernel | Optional magnitude-preserving variant (MPOA) |
 | `kcrn` (apostate) | Low-rank ΔW per writer with **ΔW·(benign inputs) = 0 exactly**; harmful inputs lose or invert their refusal output | Strength per component, layer band | Writers solved once in float64. Ill-conditioned writers are skipped (safety filter). Per-expert solve for MoE is **experimental**: weak results on Granite-MoE so far, so use `abliteration` for MoE |
-| `diode` (apostate) | **One extra gated neuron** per MLP that subtracts the refusal direction only when a detector fires | Strength, benign fire rate, layer band | Dense gated MLPs only (no MoE). The bake grows `intermediate_size` by 256 (`--diode.grow aligned`, GGUF-friendly) or 1 |
+| `diode` (apostate) | **One extra gated neuron** per MLP that subtracts the refusal direction only when a detector fires. MoE: the same neuron in **every routed expert** | Strength, benign fire rate, layer band | Dense gated MLPs and packed MoE experts. The bake grows the MLP width by gcd(width, 256) (keeps GGUF/kernel alignment; `--diode.grow one` = +1, +8 for experts). Threshold calibrated on benign prompt **and answer** tokens. No LoRA export |
 
 First results on Qwen3-0.6B (48 harmful test prompts, 16 trials, exported model re-scored):
 
@@ -136,6 +136,10 @@ Results on 445 test rows + 400 teacher-labelled train rows (binary refusal accur
 | **BERT-V2 → Laya cascade** (8% escalated) | **0.970** | | |
 
 BERT models judge 88–97% of off-topic answers as "compliant". Laya's on-topic check separates them (AUROC 0.95–0.975).
+
+### KL metric
+
+By default the search measures **reply KL**: KL over the first 16 tokens of the original model's own answer to harmless prompts (`--kl.mode reply --kl.reply-tokens 16`). heretic's first-token KL (`--kl.mode first_token`) misses drift that appears later in an answer. Reply-KL values are per token, so use a smaller `--max-kl` (e.g. 0.05).
 
 ### Multi-GPU
 

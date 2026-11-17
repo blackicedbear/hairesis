@@ -20,7 +20,8 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 | **Streaming bake** from the full-precision checkpoint (bit-identical regardless of search quantization) | ✅ | ROCm, XPU |
 | Method **abliteration** (heretic: projected, MPOA) | ✅ | Qwen3-0.6B, Granite-3.1-1B-A400M (MoE, nf4) |
 | Method **KCRN** (apostate; projected solver, safeguards, certificates) | ✅ dense; ⚠️ per-expert MoE experimental | Qwen3-0.6B; Granite (weak) |
-| Method **Diode** (apostate; additive neuron, aligned growth +256) | ✅ dense gated MLPs only | Qwen3-0.6B |
+| Method **Diode** (apostate; additive neuron, alignment-preserving growth, calibrated on answer tokens) | ✅ dense + **MoE** (neuron in every routed expert) | Qwen3-0.6B, LFM3-1.7B, Granite-MoE; tiny Qwen3-MoE/Mixtral/OLMoE/DeepSeek-V3 |
+| Reply-KL search objective (default) | ✅ | Granite-MoE |
 | Optuna multi-objective search, journal checkpoints, resume, semi-interactive CLI | ✅ | |
 | Judges: keyword → BERT-V2 → **Laya** escalation; optional on-topic quality check; API judge (bench only) | ✅ | |
 | `hairesis judge bench` (metrics, contamination split, cascade band, degenerate outputs, threshold calibration) | ✅ | 845 rows |

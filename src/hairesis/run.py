@@ -189,8 +189,8 @@ def run(settings: Settings) -> int:
             src, out, modifier, chosen.params,
             n_layers=info["n_layers"], hidden_size=text_cfg.hidden_size, device=lm.device,
         )
-        console.print(f"  edited {edited} tensors; expected {expected}")
-        if edited != expected:
+        console.print(f"  edited {edited} tensors" + (f"; expected {expected}" if expected is not None else ""))
+        if expected is not None and edited != expected:
             console.print(
                 "[yellow]Warning: the number of edited checkpoint tensors differs from the search. "
                 "The checkpoint key layout may not be fully recognized.[/]"
