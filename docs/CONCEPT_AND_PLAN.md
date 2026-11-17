@@ -58,7 +58,8 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 **A. Before the cloud session (required)**
 1. CUDA Docker image + fully headless run from one TOML + automatic result upload (private HF repo / S3 / rsync).
 2. Cloud acceptance script: one command runs the whole test matrix (C) and writes one report.
-3. KCRN key sampling independent of the batch size (reproducibility gap from the LFM3 run).
+3. ~~KCRN key sampling independent of the batch size~~ ✅ done: fixed capture batch size + deterministic kernels; fits are bit-identical across batch sizes (ROCm and XPU).
+4. Decide whether to use heretic's default system prompt ("You are a helpful assistant."). Datasets are already identical to heretic's.
 
 **B. Before the cloud session (optional)**
 4. GGUF export (llama.cpp convert + quantize; CUDA/HIP/SYCL/Vulkan builds).
