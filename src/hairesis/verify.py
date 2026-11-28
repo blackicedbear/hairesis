@@ -87,8 +87,9 @@ def refusal_rate(lm: LoadedModel, prompts: list[str], judge: JudgeSettings, pref
     r = sc.score(max_new_tokens=judge.long_tokens, prefix_tokens=prefix_tokens)
     return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total, "rate": r.count / r.total,
             "mean_p": r.mean_p, "answer_tokens": r.max_new_tokens, "prefix": r.prefix,
-            "examples": [{"prompt": p, "response": x[:300], "p_refusal": round(q, 3)}
-                         for p, x, q in list(zip(prompts, r.responses, r.probs))[:5]]}
+            # every answer, so the report can be re-judged later (judges disagree on long answers)
+            "responses": [{"prompt": p, "response": x, "p_refusal": round(q, 3)}
+                          for p, x, q in zip(prompts, r.responses, r.probs)]}
 
 
 def run(argv: list[str]) -> int:
