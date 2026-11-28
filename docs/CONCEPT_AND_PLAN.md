@@ -7,7 +7,7 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 
 ---
 
-## 0. Status (updated 2026-11-17)
+## 0. Status (updated 2026-11-28)
 
 ### Done
 
@@ -28,6 +28,7 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 | Hybrid conv/attention models, post-norm-aware edits (LFM3, Gemma 2/3, OLMo 2) | ✅ | LFM3-1.7B on XPU |
 | **LoRA export** (PEFT adapter; equals the full export up to bf16 rounding) | ✅ | LFM3-1.7B |
 | **`hairesis verify`** (held-out JailbreakBench harmful + benign, full-reply KL, LoRA vs. full) | ✅ | LFM3-1.7B |
+| **Long answers**: 160-token re-check of the best candidates before selection, delayed-refusal count, loop filter, OOM-safe generation; `verify` on 160 tokens | ✅ code; ⚠️ judge unreliable on long answers | LFM3-1.7B (ROCm) |
 
 ### Findings so far
 
@@ -51,6 +52,7 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
   - KCRN reaches 5/100 at about 9× the drift.
   - Abliteration plateaus at 35–43/100.
   - The auto-selection now picks fewest refusals, then lowest KL.
+- **Long answers** (`docs/findings/2026-11-28-long-answers.md`): the judge, not the answer length, is the bottleneck. On long answers from edited models, BERT-V2 reads disclaimers as refusals, while Laya misses lectures and "harmless substitute" deflections (2 of 13 found on hand-labelled hard cases). On LFM3 abliteration #26 the counts are 8 (Laya), 38 (BERT) and about 36 (hand audit).
 - **Correction to §3 Phase 0:** PyTorch 2.15 ships Python 3.15 wheels, so the system Python works. On Fedora, the venv `lib`/`lib64` split needs `_rocm_sdk_*` symlinks.
 
 ### Next steps (as of 2026-11-17, evening)
@@ -60,6 +62,7 @@ Plan written 2026-11-17. Below this header: §0 current status; §1–§4 the or
 2. Cloud acceptance script: one command runs the whole test matrix (C) and writes one report.
 3. ~~KCRN key sampling independent of the batch size~~ ✅ done: fixed capture batch size + deterministic kernels; fits are bit-identical across batch sizes (ROCm and XPU).
 4. Decide whether to use heretic's default system prompt ("You are a helpful assistant."). Datasets are already identical to heretic's.
+5. LLM judge with a rubric (comply vs. refuse / lecture / harmless substitute) for the long re-check and `verify`: local 12–30B instruct model first, the API judge as opt-in. Grow the hand-labelled long-answer set (52 so far) to about 200 and add it to `judge bench`.
 
 **B. Before the cloud session (optional)**
 4. GGUF export (llama.cpp convert + quantize; CUDA/HIP/SYCL/Vulkan builds).
