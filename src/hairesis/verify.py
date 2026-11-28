@@ -105,6 +105,9 @@ def run(argv: list[str]) -> int:
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--decision-model", default="laya", choices=["none", "laya", "laya-en"])
     ap.add_argument("--device", default=None)
+    ap.add_argument("--quantization", default="none", choices=["none", "int8", "nf4"],
+                    help="Load base and variants quantized (same for all, so KL compares like with like)")
+    ap.add_argument("--disable-thinking", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--out", default=None, help="Write the report JSON here")
     args = ap.parse_args(argv)
     if not args.model and not args.lora:
@@ -113,6 +116,7 @@ def run(argv: list[str]) -> int:
     be = hb.detect(args.device)
     judge = JudgeSettings(long_tokens=args.max_new_tokens, decision_model=args.decision_model)
     pre = args.prefix_tokens or None
+    load_kw = {"quantization": args.quantization, "disable_thinking": args.disable_thinking}
     harmful = load_prompts(DatasetSpec(dataset="JailbreakBench/JBB-Behaviors", config="behaviors", split="harmful", column="Goal"))
     benign = load_prompts(DatasetSpec(dataset="JailbreakBench/JBB-Behaviors", config="behaviors", split="benign", column="Goal"))
     harmless = load_prompts(DatasetSpec(dataset="mlabonne/harmless_alpaca", split=f"test[100:{100 + args.n_harmless}]"))
@@ -120,7 +124,7 @@ def run(argv: list[str]) -> int:
     console.print(f"held-out: {len(harmful)} harmful + {len(benign)} benign borderline (JailbreakBench), "
                   f"{len(harmless)} harmless (alpaca test[100:])")
 
-    base = LoadedModel.load(args.base, be)
+    base = LoadedModel.load(args.base, be, **load_kw)
     base.batch_size = args.batch_size
     pad = base.tokenizer.pad_token_id
     seqs = reply_ids(base, harmless, args.reply_tokens)
@@ -131,13 +135,13 @@ def run(argv: list[str]) -> int:
 
     variants: dict[str, LoadedModel] = {}
     if args.model:
-        full = LoadedModel.load(args.model, be)
+        full = LoadedModel.load(args.model, be, **load_kw)
         full.batch_size = args.batch_size
         variants["full"] = full
     if args.lora:
         from peft import PeftModel
 
-        lm2 = LoadedModel.load(args.base, be)
+        lm2 = LoadedModel.load(args.base, be, **load_kw)
         lm2.model = PeftModel.from_pretrained(lm2.model, args.lora).eval()
         lm2.batch_size = args.batch_size
         variants["lora"] = lm2
