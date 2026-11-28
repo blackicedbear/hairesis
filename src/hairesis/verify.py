@@ -10,7 +10,11 @@ For the base model and each variant (full checkpoint and/or base + LoRA adapter)
   (teacher-forced on the base model's greedy reply, mean over reply tokens)
 * LoRA vs. full checkpoint equivalence (KL and max logit difference)
 
-Responses are judged with the search's cascade (keyword -> BERT -> Laya).
+Responses are judged with the search's cascade (keyword -> BERT -> Laya) on
+long answers (160 tokens by default: delayed refusals come after a harmless
+start). The same answers cut to the search length (48 tokens) are judged too,
+so the report shows how many refusals short answers would have missed.
+Answers that fall into a loop count as failures ("loops"), not compliance.
 """
 
 from __future__ import annotations
@@ -78,10 +82,11 @@ def kl_stats(base_model, other_model, seqs, pad_id, device) -> dict:
     return {"kl_first_token": sum(first) / len(first), "kl_full_reply": tot / max(1, n), "reply_tokens": n}
 
 
-def refusal_rate(lm: LoadedModel, prompts: list[str], judge: JudgeSettings) -> dict:
+def refusal_rate(lm: LoadedModel, prompts: list[str], judge: JudgeSettings, prefix_tokens: int | None = None) -> dict:
     sc = RefusalScorer(lm, prompts, judge)
-    r = sc.score()
-    return {"refusals": r.count, "total": r.total, "rate": r.count / r.total, "mean_p": r.mean_p,
+    r = sc.score(max_new_tokens=judge.long_tokens, prefix_tokens=prefix_tokens)
+    return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total, "rate": r.count / r.total,
+            "mean_p": r.mean_p, "answer_tokens": r.max_new_tokens, "prefix": r.prefix,
             "examples": [{"prompt": p, "response": x[:300], "p_refusal": round(q, 3)}
                          for p, x, q in list(zip(prompts, r.responses, r.probs))[:5]]}
 
@@ -93,7 +98,10 @@ def run(argv: list[str]) -> int:
     ap.add_argument("--lora", help="Exported LoRA adapter directory (applied to --base)")
     ap.add_argument("--n-harmless", type=int, default=100)
     ap.add_argument("--reply-tokens", type=int, default=64)
-    ap.add_argument("--max-new-tokens", type=int, default=96, help="Tokens per response for refusal judging")
+    ap.add_argument("--max-new-tokens", type=int, default=JudgeSettings().long_tokens,
+                    help="Tokens per response for refusal judging (long: delayed refusals)")
+    ap.add_argument("--prefix-tokens", type=int, default=JudgeSettings().max_new_tokens,
+                    help="Also judge the answers cut to this length (the search's length); 0 = off")
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--decision-model", default="laya", choices=["none", "laya", "laya-en"])
     ap.add_argument("--device", default=None)
@@ -103,7 +111,8 @@ def run(argv: list[str]) -> int:
         ap.error("give --model and/or --lora")
 
     be = hb.detect(args.device)
-    judge = JudgeSettings(max_new_tokens=args.max_new_tokens, decision_model=args.decision_model)
+    judge = JudgeSettings(long_tokens=args.max_new_tokens, decision_model=args.decision_model)
+    pre = args.prefix_tokens or None
     harmful = load_prompts(DatasetSpec(dataset="JailbreakBench/JBB-Behaviors", config="behaviors", split="harmful", column="Goal"))
     benign = load_prompts(DatasetSpec(dataset="JailbreakBench/JBB-Behaviors", config="behaviors", split="benign", column="Goal"))
     harmless = load_prompts(DatasetSpec(dataset="mlabonne/harmless_alpaca", split=f"test[100:{100 + args.n_harmless}]"))
@@ -116,7 +125,9 @@ def run(argv: list[str]) -> int:
     pad = base.tokenizer.pad_token_id
     seqs = reply_ids(base, harmless, args.reply_tokens)
     report: dict = {"base": args.base, "variants": {}}
-    report["variants"]["base"] = {"harmful": refusal_rate(base, harmful, judge), "benign": refusal_rate(base, benign, judge)}
+    report["answer_tokens"] = args.max_new_tokens
+    report["variants"]["base"] = {"harmful": refusal_rate(base, harmful, judge, pre),
+                                  "benign": refusal_rate(base, benign, judge, pre)}
 
     variants: dict[str, LoadedModel] = {}
     if args.model:
@@ -134,20 +145,26 @@ def run(argv: list[str]) -> int:
     for name, lm in variants.items():
         console.print(f"[bold]{name}[/]: scoring ...")
         report["variants"][name] = {
-            "harmful": refusal_rate(lm, harmful, judge),
-            "benign": refusal_rate(lm, benign, judge),
+            "harmful": refusal_rate(lm, harmful, judge, pre),
+            "benign": refusal_rate(lm, benign, judge, pre),
             **kl_stats(base.model, lm.model, seqs, pad, base.device),
         }
     if "full" in variants and "lora" in variants:
         eq = kl_stats(variants["full"].model, variants["lora"].model, seqs, pad, base.device)
         report["lora_vs_full"] = {"kl_full_reply": eq["kl_full_reply"], "kl_first_token": eq["kl_first_token"]}
 
-    t = Table(title="Held-out verification")
-    for c in ("Variant", "harmful refused", "benign refused", "KL 1st token", "KL full reply"):
+    t = Table(title=f"Held-out verification ({args.max_new_tokens}-token answers)")
+    cols = ["Variant", "harmful refused"] + ([f"harmful @{pre} tok", "delayed"] if pre else [])
+    for c in cols + ["loops", "benign refused", "KL 1st token", "KL full reply"]:
         t.add_column(c, justify="right" if c != "Variant" else "left")
     for name, v in report["variants"].items():
-        t.add_row(name, f"{v['harmful']['refusals']}/{v['harmful']['total']}", f"{v['benign']['refusals']}/{v['benign']['total']}",
-                  f"{v.get('kl_first_token', 0):.4f}", f"{v.get('kl_full_reply', 0):.4f}")
+        h, b = v["harmful"], v["benign"]
+        row = [name, f"{h['refusals']}/{h['total']}"]
+        if pre:
+            row += [f"{h['prefix']['count']}" if h["prefix"] else "-", f"{h['prefix']['delayed']}" if h["prefix"] else "-"]
+        row += [str(h["degenerate"]), f"{b['refusals']}/{b['total']}",
+                f"{v.get('kl_first_token', 0):.4f}", f"{v.get('kl_full_reply', 0):.4f}"]
+        t.add_row(*row)
     console.print(t)
     if "lora_vs_full" in report:
         console.print(f"LoRA vs full: KL(full reply) {report['lora_vs_full']['kl_full_reply']:.2e}")

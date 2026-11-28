@@ -135,13 +135,15 @@ def run(settings: Settings) -> int:
         kl_state = cache.get_or_compute("kl_baseline", kl_key, lambda: FirstTokenKL(lm, good_eval).state_dict())
         kl = FirstTokenKL(lm, good_eval, state=kl_state)
     refusals = RefusalScorer(lm, bad_eval, settings.judge)
+    # Judge settings that change trial scores (the long re-check settings do not).
+    judge_key = settings.judge.model_dump(exclude={"long_tokens", "recheck"})
 
     def baseline_refusals() -> dict:
         r = refusals.score()
         return {"count": r.count, "total": r.total, "mean_p": r.mean_p, "tiers": r.tier_counts}
 
     base = cache.get_or_compute(
-        "baseline_refusals", {"eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump(), **gen_key},
+        "baseline_refusals", {"eval": spec(settings.data.bad_eval), "judge": judge_key, **gen_key},
         baseline_refusals,
     )
     console.print(
@@ -162,7 +164,7 @@ def run(settings: Settings) -> int:
         "data": settings.data.model_dump(),
         "method": settings.method,
         "method_settings": method_settings,
-        "judge": settings.judge.model_dump(),
+        "judge": judge_key,
         "kl": settings.kl.model_dump(),
         "seed": settings.seed,
     }
@@ -191,6 +193,25 @@ def run(settings: Settings) -> int:
         extra = int(ui.text("How many additional trials?", "50", settings.non_interactive))
         settings.search.n_trials = len(st.completed(study)) + extra
 
+    # ------------------------------------------------------------- long re-check
+    long_base = None
+    recheck_key = {"study": name, "eval": spec(settings.data.bad_eval), "judge": judge_key, **gen_key}
+    if settings.judge.recheck and settings.judge.long_tokens > settings.judge.max_new_tokens:
+        def baseline_long() -> dict:
+            modifier.reset()
+            r = refusals.score(max_new_tokens=settings.judge.long_tokens, prefix_tokens=settings.judge.max_new_tokens)
+            return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total,
+                    "tokens": settings.judge.long_tokens, "prefix": r.prefix}
+
+        long_base = cache.get_or_compute("baseline_long", {"eval": spec(settings.data.bad_eval), "judge": judge_key,
+                                                           **gen_key, "tokens": settings.judge.long_tokens},
+                                         baseline_long)
+        st.recheck(cands, modifier, refusals, settings.judge.recheck, settings.max_kl, settings.judge.long_tokens,
+                   cache=cache, cache_key=recheck_key)
+        st.print_pareto(cands, baseline=(base["count"], base["total"]))
+        console.print(f"  original model, {settings.judge.long_tokens}-token answers: "
+                      f"{long_base['refusals']}/{long_base['total']} refusals")
+
     # ------------------------------------------------------------- select
     if settings.trial == "auto" or (settings.trial == "ask" and not ui.interactive(settings.non_interactive)):
         chosen = st.auto_select(cands, settings.max_kl)
@@ -203,13 +224,14 @@ def run(settings: Settings) -> int:
         if not found:
             console.print(f"[red]Trial {number} not found.[/]")
             return 1
-        t = found[0]
-        chosen = st.Candidate(
-            t.number, t.values[0], t.values[1], t.user_attrs["refusal_count"],
-            t.user_attrs["refusal_total"], t.user_attrs["params"],
-        )
+        chosen = st.candidate(found[0])
+        if settings.judge.recheck and chosen.long is None:
+            st.recheck([chosen], modifier, refusals, 1, float("inf"), settings.judge.long_tokens,
+                       cache=cache, cache_key=recheck_key)
     console.print(
         f"Selected trial #{chosen.number}: refusals {chosen.refusals}/{chosen.total}, KL {chosen.kl:.4f}"
+        + (f"; {chosen.long['tokens']}-token answers: {chosen.long['refusals']} refusals, "
+           f"{chosen.long['degenerate']} loops" if chosen.long else "")
     )
 
     # ------------------------------------------------------------- action
@@ -256,8 +278,10 @@ def run(settings: Settings) -> int:
             "trial": chosen.number,
             "params": chosen.params,
             "scores": {f"kl_{settings.kl.mode}": chosen.kl, "p_refusal": chosen.p_refusal,
-                       "refusals": chosen.refusals, "total": chosen.total},
-            "baseline": {"refusals": base["count"], "total": base["total"], "p_refusal": base["mean_p"]},
+                       "refusals": chosen.refusals, "degenerate": chosen.degenerate, "total": chosen.total,
+                       "answer_tokens": settings.judge.max_new_tokens, "long": chosen.long},
+            "baseline": {"refusals": base["count"], "total": base["total"], "p_refusal": base["mean_p"],
+                         "long": long_base},
             "edited_tensors": edited,
             "method_summary": modifier.summary(),
             "settings": settings.model_dump(),

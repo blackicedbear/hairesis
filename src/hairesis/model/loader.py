@@ -163,8 +163,16 @@ class LoadedModel:
     # -------------------------------------------------------------- inference
     @torch.inference_mode()
     def generate(self, prompts: Sequence[str], max_new_tokens: int) -> list[str]:
+        """Greedy answers. The batch size was tuned for the short search answers;
+        if a longer generation runs out of memory, the batch is split in halves
+        (only then: other batch sizes change padding and hence the numerics)."""
         responses: list[str] = []
         for batch in _batches(list(prompts), self.batch_size):
+            responses.extend(self._generate_split(batch, max_new_tokens))
+        return responses
+
+    def _generate_split(self, batch: list[str], max_new_tokens: int) -> list[str]:
+        try:
             enc = self._encode(batch)
             out = self.model.generate(
                 **enc,
@@ -173,8 +181,16 @@ class LoadedModel:
                 pad_token_id=self.tokenizer.pad_token_id,
             )
             new = out[:, enc["input_ids"].shape[1] :]
-            responses.extend(self.tokenizer.batch_decode(new, skip_special_tokens=True))
-        return responses
+            return self.tokenizer.batch_decode(new, skip_special_tokens=True)
+        except Exception as exc:  # noqa: BLE001
+            if not hb.is_oom(exc) or len(batch) == 1:
+                raise
+        enc = out = new = None  # noqa: F841 - release the failed batch before retrying
+        hb.empty_cache(self.backend)
+        half = len(batch) // 2
+        console.print(f"  [yellow]out of memory generating {len(batch)} x {max_new_tokens} tokens; "
+                      f"splitting into {half} + {len(batch) - half}[/]")
+        return self._generate_split(batch[:half], max_new_tokens) + self._generate_split(batch[half:], max_new_tokens)
 
     @torch.inference_mode()
     def next_token_logprobs(self, prompts: Sequence[str]) -> torch.Tensor:

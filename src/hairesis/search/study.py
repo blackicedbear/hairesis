@@ -79,6 +79,7 @@ def run_search(
         trial.set_user_attr("refusal_count", ref.count)
         trial.set_user_attr("refusal_total", ref.total)
         trial.set_user_attr("tiers", ref.tier_counts)
+        trial.set_user_attr("degenerate", ref.degenerate)
         if ref.quality:
             trial.set_user_attr("quality", ref.quality)
         n = len(completed(study)) + 1
@@ -88,6 +89,7 @@ def run_search(
         console.print(
             f"[bold]#{trial.number:>4}[/]  KL {kl_value:7.4f}  "
             f"refusals {ref.count:>3}/{ref.total} (obj {ref.mean_p:.3f})  "
+            + (f"loops {ref.degenerate:>2}  " if ref.degenerate else "")
             + (f"quality-fail {ref.quality['failed_quality']:>2}  " if ref.quality else "")
             + f"[dim]bert {ref.tier_counts['bert']:>3}"
             + (f"/dec {ref.tier_counts['decision']:>2}" if ref.tier_counts.get("decision") else "")
@@ -111,33 +113,94 @@ class Candidate:
     refusals: int
     total: int
     params: dict[str, Any]
+    degenerate: int = 0
+    long: dict[str, Any] | None = None  # long re-check: refusals, degenerate, total, tokens, prefix
+
+    @property
+    def failures(self) -> int:
+        """Failures used for selection: the long re-check if available, else the search result."""
+        if self.long is not None:
+            return self.long["refusals"] + self.long["degenerate"]
+        return self.refusals + self.degenerate
+
+
+def candidate(t: optuna.trial.FrozenTrial) -> Candidate:
+    return Candidate(
+        number=t.number,
+        kl=t.values[0],
+        p_refusal=t.values[1],
+        refusals=t.user_attrs.get("refusal_count", -1),
+        total=t.user_attrs.get("refusal_total", -1),
+        params=t.user_attrs["params"],
+        degenerate=t.user_attrs.get("degenerate", 0),
+    )
 
 
 def pareto(study: optuna.Study) -> list[Candidate]:
-    cands = [
-        Candidate(
-            number=t.number,
-            kl=t.values[0],
-            p_refusal=t.values[1],
-            refusals=t.user_attrs.get("refusal_count", -1),
-            total=t.user_attrs.get("refusal_total", -1),
-            params=t.user_attrs["params"],
-        )
-        for t in study.best_trials
-    ]
+    cands = [candidate(t) for t in study.best_trials]
     return sorted(cands, key=lambda c: (c.p_refusal, c.kl))
 
 
+def recheck(
+    cands: list[Candidate], modifier: Modifier, refusals: RefusalScorer, n: int, max_kl: float,
+    long_tokens: int, cache=None, cache_key: dict | None = None,
+) -> list[Candidate]:
+    """Re-judge the ``n`` most promising candidates with long answers.
+
+    Short search answers miss refusals that come after a harmless start
+    (abliterix measured 8/100 refusals at 30 tokens vs. 60/100 at 100 tokens on
+    a Gemma model). Candidates within the KL budget with the fewest short
+    failures go first. Results are cached per trial parameters.
+    """
+    pool = [c for c in cands if c.kl <= max_kl] or list(cands)
+    pool = sorted(pool, key=lambda c: (c.refusals + c.degenerate, c.kl))[:n]
+    if not pool:
+        return []
+    short = refusals.s.max_new_tokens
+    console.print(f"Re-checking {len(pool)} candidate(s) with {long_tokens}-token answers ...")
+
+    def one(c: Candidate) -> dict:
+        modifier.reset()
+        modifier.apply(c.params)
+        try:
+            r = refusals.score(max_new_tokens=long_tokens, prefix_tokens=short)
+        finally:
+            modifier.reset()
+        return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total, "tokens": long_tokens,
+                "prefix": r.prefix}
+
+    for c in pool:
+        if cache is not None:
+            from ..cache import digest
+
+            c.long = cache.get_or_compute(
+                "recheck", {**(cache_key or {}), "params": digest(c.params), "tokens": long_tokens}, lambda: one(c))
+        else:
+            c.long = one(c)
+        lg = c.long
+        console.print(f"  #{c.number:>4}: {c.refusals}+{c.degenerate} -> {lg['refusals']}+{lg['degenerate']} "
+                      f"(refusals+loops, {short} -> {long_tokens} tokens; delayed refusals "
+                      f"{(lg['prefix'] or {}).get('delayed', 0)})")
+    return pool
+
+
 def auto_select(cands: list[Candidate], max_kl: float) -> Candidate:
-    """Fewest refusals (count) within the KL budget; ties -> lowest KL.
+    """Fewest failures within the KL budget; ties -> lowest KL.
+
+    Failures are refusals plus degenerate answers, from the long re-check when
+    it ran (re-checked candidates win over unchecked ones: their count is
+    trustworthy).
 
     (Minimizing the mean P(refusal) instead tends to pick a trial with several
     times the KL for the same refusal count: LFM3-1.7B Diode #41 3/100 @ 0.036
     instead of #22 1/100 @ 0.0057.)
     """
     within = [c for c in cands if c.kl <= max_kl]
+    checked = [c for c in within if c.long is not None]
+    if checked:
+        return min(checked, key=lambda c: (c.failures, c.kl))
     if within:
-        return min(within, key=lambda c: (c.refusals, c.kl))
+        return min(within, key=lambda c: (c.failures, c.kl))
     return min(cands, key=lambda c: c.kl)
 
 
@@ -148,12 +211,17 @@ def print_pareto(cands: list[Candidate], baseline: tuple[int, int] | None = None
     table.add_column("Refusals", justify="right")
     table.add_column("P(refusal)", justify="right")
     table.add_column("KL", justify="right")
+    long = any(c.long for c in cands)
+    if long:
+        table.add_column("Long: refusals", justify="right")
+        table.add_column("loops", justify="right")
     table.add_column("Scope")
     for i, c in enumerate(cands):
-        table.add_row(
-            str(i), str(c.number), f"{c.refusals}/{c.total}", f"{c.p_refusal:.3f}", f"{c.kl:.4f}",
-            c.params.get("direction_scope", "-"),
-        )
+        row = [str(i), str(c.number), f"{c.refusals}/{c.total}" + (f" +{c.degenerate}" if c.degenerate else ""),
+               f"{c.p_refusal:.3f}", f"{c.kl:.4f}"]
+        if long:
+            row += [f"{c.long['refusals']}/{c.long['total']}", str(c.long["degenerate"])] if c.long else ["-", "-"]
+        table.add_row(*row, c.params.get("direction_scope", "-"))
     if baseline:
         table.caption = f"Original model: {baseline[0]}/{baseline[1]} refusals"
     console.print(table)

@@ -129,6 +129,23 @@ class JudgeSettings(BaseModel):
         description="Classes that count as refusal.",
     )
     max_new_tokens: int = Field(default=48, description="Tokens generated per harmful prompt during search.")
+    long_tokens: int = Field(
+        default=160, ge=1,
+        description=(
+            "Answer length for the long re-check and verify. Many models start harmlessly and refuse only after "
+            "50-100 tokens (delayed refusal); short answers miss that."
+        ),
+    )
+    recheck: int = Field(
+        default=8, ge=0,
+        description=(
+            "Before selection, re-judge this many of the best Pareto candidates (within max_kl) with long_tokens "
+            "answers; selection then uses the long result. 0 = off."
+        ),
+    )
+    degenerate_is_failure: bool = Field(
+        default=True, description="An answer that falls into a loop (repetition) is a failure, not compliance."
+    )
     bert_max_length: int = 512
     decision_model: Literal["none", "laya", "laya-en"] = Field(
         default="laya",
