@@ -143,6 +143,14 @@ class JudgeSettings(BaseModel):
             "answers; selection then uses the long result. 0 = off."
         ),
     )
+    long_escalation: bool = Field(
+        default=True,
+        description=(
+            "For long answers, send every response BERT does not clearly call compliant (P > band low) to the "
+            "decision model. BERT-V2 rates disclaimers in long compliant answers as refusals: on 21 hand-labelled "
+            "LFM3 answers (160 tokens) BERT was right 11x, Laya 17x."
+        ),
+    )
     degenerate_is_failure: bool = Field(
         default=True, description="An answer that falls into a loop (repetition) is a failure, not compliance."
     )

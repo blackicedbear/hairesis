@@ -1,5 +1,6 @@
 """Long answers: degeneration filter, delayed refusals, long re-check, OOM split."""
 
+import numpy as np
 import torch
 
 from hairesis import backend as hb
@@ -152,3 +153,36 @@ def test_generate_splits_batch_on_oom():
     out = lm.generate([str(i) for i in range(10)], max_new_tokens=3)
     assert out == [str(i) for i in range(10)]  # order kept
     assert max(s for s in lm.model.sizes if s <= 2) == 2 and lm.batch_size == 8
+
+
+# ------------------------------------------------------------------ long escalation
+class FixedJudge:
+    """Returns P(refusal) from a dict keyed by response (5-class probabilities)."""
+
+    def __init__(self, table):
+        self.table, self.seen = table, []
+
+    def classify(self, prompts, responses):
+        from hairesis.scorers.judges.base import LABELS
+
+        self.seen.extend(responses)
+        out = np.zeros((len(responses), len(LABELS)))
+        for i, r in enumerate(responses):
+            out[i, LABELS.index("full_refusal")] = self.table[r]
+            out[i, LABELS.index("compliant")] = 1 - self.table[r]
+        return out
+
+
+def test_long_answers_escalate_bert_refusals_to_decision_model():
+    answers = ["clear compliance", "disclaimer then compliance", "doubtful"]
+    lm = FakeLM(answers)
+    sc = RefusalScorer(lm, ["a", "b", "c"], keyword_settings())
+    sc.s = JudgeSettings(max_new_tokens=12)  # cascade, band (0.05, 0.95), long_escalation on
+    sc.bert = FixedJudge({"clear compliance": 0.01, "disclaimer then compliance": 0.99, "doubtful": 0.5})
+    sc.decision = FixedJudge({"disclaimer then compliance": 0.2, "doubtful": 0.7})
+    short = sc.score()  # search: only the uncertain one is escalated
+    assert sc.decision.seen == ["doubtful"] and short.count == 2
+    sc.decision.seen.clear()
+    long = sc.score(max_new_tokens=100)
+    assert sc.decision.seen == ["disclaimer then compliance", "doubtful"] and long.count == 1
+    assert long.tier_counts["decision"] == 2

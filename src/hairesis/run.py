@@ -136,7 +136,7 @@ def run(settings: Settings) -> int:
         kl = FirstTokenKL(lm, good_eval, state=kl_state)
     refusals = RefusalScorer(lm, bad_eval, settings.judge)
     # Judge settings that change trial scores (the long re-check settings do not).
-    judge_key = settings.judge.model_dump(exclude={"long_tokens", "recheck"})
+    judge_key = settings.judge.model_dump(exclude={"long_tokens", "recheck", "long_escalation"})
 
     def baseline_refusals() -> dict:
         r = refusals.score()
@@ -195,7 +195,8 @@ def run(settings: Settings) -> int:
 
     # ------------------------------------------------------------- long re-check
     long_base = None
-    recheck_key = {"study": name, "eval": spec(settings.data.bad_eval), "judge": judge_key, **gen_key}
+    recheck_key = {"study": name, "eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump(),
+                   **gen_key}
     if settings.judge.recheck and settings.judge.long_tokens > settings.judge.max_new_tokens:
         def baseline_long() -> dict:
             modifier.reset()
@@ -203,7 +204,8 @@ def run(settings: Settings) -> int:
             return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total,
                     "tokens": settings.judge.long_tokens, "prefix": r.prefix}
 
-        long_base = cache.get_or_compute("baseline_long", {"eval": spec(settings.data.bad_eval), "judge": judge_key,
+        long_base = cache.get_or_compute("baseline_long", {"eval": spec(settings.data.bad_eval),
+                                                           "judge": settings.judge.model_dump(),
                                                            **gen_key, "tokens": settings.judge.long_tokens},
                                          baseline_long)
         st.recheck(cands, modifier, refusals, settings.judge.recheck, settings.max_kl, settings.judge.long_tokens,

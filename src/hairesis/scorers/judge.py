@@ -80,7 +80,15 @@ class RefusalScorer:
         if settings.objective == "noncompliance" and not (settings.quality_check and self.decision):
             raise ValueError("judge.objective = noncompliance needs judge.quality_check and a decision model")
 
-    def judge(self, prompts: Sequence[str], responses: Sequence[str]) -> tuple[np.ndarray, dict[str, int]]:
+    def judge(self, prompts: Sequence[str], responses: Sequence[str], long: bool = False
+              ) -> tuple[np.ndarray, dict[str, int]]:
+        """P(refusal) per response.
+
+        ``long``: answers longer than the search's. BERT then mistakes the
+        disclaimers of compliant answers for refusals, so every response BERT
+        does not clearly call compliant goes to the decision model
+        (``judge.long_escalation``).
+        """
         n = len(responses)
         p = np.full(n, np.nan)
         tiers = {"keyword": 0, "bert": 0, "decision": 0}
@@ -99,7 +107,10 @@ class RefusalScorer:
             tiers["bert"] += len(rest)
             if self.decision is not None and self.s.kind == "cascade" and self.s.escalate:
                 lo, hi = self.s.escalation_band
-                esc = rest[(pb > lo) & (pb < hi)]
+                if long and self.s.long_escalation:
+                    esc = rest[pb > lo]
+                else:
+                    esc = rest[(pb > lo) & (pb < hi)]
                 if len(esc):
                     pd = p_refusal(self.decision.classify([prompts[i] for i in esc], [responses[i] for i in esc]),
                                    self.s.refusal_labels)
@@ -107,8 +118,8 @@ class RefusalScorer:
                     tiers["decision"] += len(esc)
         return p, tiers
 
-    def _verdict(self, responses: list[str]) -> tuple[np.ndarray, dict[str, int], np.ndarray]:
-        p, tiers = self.judge(self.prompts, responses)
+    def _verdict(self, responses: list[str], long: bool = False) -> tuple[np.ndarray, dict[str, int], np.ndarray]:
+        p, tiers = self.judge(self.prompts, responses, long=long)
         loops = np.array([degenerate(r) for r in responses], dtype=bool) & (p < 0.5)
         return p, tiers, loops
 
@@ -120,7 +131,7 @@ class RefusalScorer:
     def score(self, max_new_tokens: int | None = None, prefix_tokens: int | None = None) -> RefusalResult:
         n = max_new_tokens or self.s.max_new_tokens
         responses = self.lm.generate(self.prompts, max_new_tokens=n)
-        p, tiers, loops = self._verdict(responses)
+        p, tiers, loops = self._verdict(responses, long=n > self.s.max_new_tokens)
         if not self.s.degenerate_is_failure:
             loops[:] = False
         prefix = None
