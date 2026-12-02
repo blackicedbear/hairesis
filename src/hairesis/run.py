@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from rich.console import Console
 
@@ -17,8 +16,10 @@ from .model import arch
 from .model.loader import LoadedModel
 from .modifiers import delta
 from .modifiers.abliteration import Abliteration
+from . import actions
+from .actions import Session
 from .cache import ArtifactCache, digest
-from .pipeline import export, stream_bake
+from .pipeline import export
 from .pipeline.stream_bake import source_fingerprint
 from .scorers.judge import RefusalScorer
 from .scorers.kl import FirstTokenKL
@@ -180,116 +181,81 @@ def run(settings: Settings) -> int:
         restart = action == "restart"
     study = st.open_study(path, name, settings.search.n_startup_trials, settings.seed, restart)
 
-    while True:
+    recheck_key = {"study": name, "eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump(),
+                   **gen_key}
+    long_on = settings.judge.recheck and settings.judge.long_tokens > settings.judge.max_new_tokens
+
+    def baseline_long() -> dict:
+        modifier.reset()
+        r = refusals.score(max_new_tokens=settings.judge.long_tokens, prefix_tokens=settings.judge.max_new_tokens)
+        return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total,
+                "tokens": settings.judge.long_tokens, "prefix": r.prefix}
+
+    sess = Session(settings=settings, lm=lm, modifier=modifier, backend=backend, n_layers=info["n_layers"],
+                   baseline=base)
+    interactive = ui.interactive(settings.non_interactive)
+
+    while True:  # search -> (re-check) -> trial menu; "Run additional trials" comes back here
         st.run_search(study, modifier, kl, refusals, settings.search.n_trials)
+        sess.applied = None  # the search leaves the model reset
         cands = st.pareto(study) if st.completed(study) else []
         if not cands:
             console.print("[red]No completed trials.[/]")
             return 1
-        st.print_pareto(cands, baseline=(base["count"], base["total"]))
-        more = ui.choose("Run more trials?", ["no", "yes"], "no", settings.non_interactive)
-        if more == "no":
-            break
-        extra = int(ui.text("How many additional trials?", "50", settings.non_interactive))
-        settings.search.n_trials = len(st.completed(study)) + extra
-
-    # ------------------------------------------------------------- long re-check
-    long_base = None
-    recheck_key = {"study": name, "eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump(),
-                   **gen_key}
-    if settings.judge.recheck and settings.judge.long_tokens > settings.judge.max_new_tokens:
-        def baseline_long() -> dict:
-            modifier.reset()
-            r = refusals.score(max_new_tokens=settings.judge.long_tokens, prefix_tokens=settings.judge.max_new_tokens)
-            return {"refusals": r.count, "degenerate": r.degenerate, "total": r.total,
-                    "tokens": settings.judge.long_tokens, "prefix": r.prefix}
-
-        long_base = cache.get_or_compute("baseline_long", {"eval": spec(settings.data.bad_eval),
-                                                           "judge": settings.judge.model_dump(),
-                                                           **gen_key, "tokens": settings.judge.long_tokens},
-                                         baseline_long)
-        st.recheck(cands, modifier, refusals, settings.judge.recheck, settings.max_kl, settings.judge.long_tokens,
-                   cache=cache, cache_key=recheck_key)
-        st.print_pareto(cands, baseline=(base["count"], base["total"]))
-        console.print(f"  original model, {settings.judge.long_tokens}-token answers: "
-                      f"{long_base['refusals']}/{long_base['total']} refusals")
-
-    # ------------------------------------------------------------- select
-    if settings.trial == "auto" or (settings.trial == "ask" and not ui.interactive(settings.non_interactive)):
-        chosen = st.auto_select(cands, settings.max_kl)
-    elif settings.trial == "ask":
-        idx = ui.choose_index("Select a Pareto row to use", len(cands), 0, settings.non_interactive)
-        chosen = cands[idx]
-    else:
-        number = int(settings.trial)
-        found = [t for t in study.trials if t.number == number]
-        if not found:
-            console.print(f"[red]Trial {number} not found.[/]")
-            return 1
-        chosen = st.candidate(found[0])
-        if settings.judge.recheck and chosen.long is None:
-            st.recheck([chosen], modifier, refusals, 1, float("inf"), settings.judge.long_tokens,
+        if long_on:
+            sess.baseline_long = cache.get_or_compute(
+                "baseline_long", {"eval": spec(settings.data.bad_eval), "judge": settings.judge.model_dump(),
+                                  **gen_key, "tokens": settings.judge.long_tokens}, baseline_long)
+            st.recheck(cands, modifier, refusals, settings.judge.recheck, settings.max_kl, settings.judge.long_tokens,
                        cache=cache, cache_key=recheck_key)
-    console.print(
-        f"Selected trial #{chosen.number}: refusals {chosen.refusals}/{chosen.total}, KL {chosen.kl:.4f}"
-        + (f"; {chosen.long['tokens']}-token answers: {chosen.long['refusals']} refusals, "
-           f"{chosen.long['degenerate']} loops" if chosen.long else "")
-    )
+        st.print_pareto(cands, baseline=(base["count"], base["total"]))
+        if sess.baseline_long:
+            console.print(f"  original model, {settings.judge.long_tokens}-token answers: "
+                          f"{sess.baseline_long['refusals']}/{sess.baseline_long['total']} refusals")
 
-    # ------------------------------------------------------------- action
-    action = settings.action
-    if action == "ask":
-        action = ui.choose("Save the abliterated model?", ["save", "none"], "save", settings.non_interactive)
-    if action == "save":
-        modifier.reset()
-        stem = Path(settings.output_dir) / f"{settings.model.id.strip('/').split('/')[-1]}-hairesis"
-        if "lora" in settings.export:
-            if modifier.name == "diode":
-                console.print("[yellow]Diode adds neurons (changes tensor shapes) and cannot be exported as LoRA; skipped.[/]")
+        if settings.trial != "ask" or not interactive:
+            chosen = pick_trial(settings, study, cands, modifier, refusals, cache, recheck_key, long_on)
+            if chosen is None:
+                return 1
+            console.print(f"Selected: {actions.trial_title(chosen)}")
+            if interactive and settings.action == "ask":
+                actions.action_menu(sess, chosen)
+                return 0
+            return actions.headless(sess, chosen)
+
+        while True:  # trial menu
+            choice = actions.choose_trial(cands, settings.max_kl)
+            if choice is None:
+                return 0
+            if choice == "more":
+                extra = actions.ask_more_trials()
+                if extra:
+                    settings.search.n_trials = len(st.completed(study)) + extra
+                    break
+                continue
+            if settings.action in ("save", "upload"):
+                actions.run_action(sess, choice, settings.action, interactive=True)
             else:
-                from .pipeline.lora_export import export_lora
+                actions.action_menu(sess, choice)
 
-                modifier.apply(chosen.params)
-                info_l = export_lora(lm.model, modifier.writers, Path(f"{stem}-lora"), settings.model.id)
-                modifier.reset()
-                console.print(f"[green]LoRA adapter saved to {stem}-lora[/] {info_l}")
-        if "full" not in settings.export:
-            return 0
-        out = stem
-        src = stream_bake.resolve_source(settings.model.id, settings.model.revision)
-        console.print(f"Baking trial #{chosen.number} into the full-precision checkpoint -> [bold]{out}[/]")
-        text_cfg = lm.model.config.get_text_config()
-        expected = modifier.expected_bake_edits(chosen.params)
-        edited = stream_bake.bake_checkpoint(
-            src, out, modifier, chosen.params,
-            n_layers=info["n_layers"], hidden_size=text_cfg.hidden_size, device=lm.device,
-        )
-        console.print(f"  edited {edited} tensors" + (f"; expected {expected}" if expected is not None else ""))
-        if expected is not None and edited != expected:
-            console.print(
-                "[yellow]Warning: the number of edited checkpoint tensors differs from the search. "
-                "The checkpoint key layout may not be fully recognized.[/]"
-            )
-        stream_bake.write_report(out, {
-            "tool": "hairesis",
-            "versions": export.versions(),
-            "backend": {"kind": backend.kind, "name": backend.name, "arch": backend.arch, "runtime": backend.runtime},
-            "model": settings.model.id,
-            "search_quantization": settings.model.quantization,
-            "method": modifier.name,
-            "trial": chosen.number,
-            "params": chosen.params,
-            "scores": {f"kl_{settings.kl.mode}": chosen.kl, "p_refusal": chosen.p_refusal,
-                       "refusals": chosen.refusals, "degenerate": chosen.degenerate, "total": chosen.total,
-                       "answer_tokens": settings.judge.max_new_tokens, "long": chosen.long},
-            "baseline": {"refusals": base["count"], "total": base["total"], "p_refusal": base["mean_p"],
-                         "long": long_base},
-            "edited_tensors": edited,
-            "method_summary": modifier.summary(),
-            "settings": settings.model_dump(),
-        })
-        console.print(f"[green]Saved to {out}[/]")
-    return 0
+
+def pick_trial(settings: Settings, study, cands, modifier, refusals, cache, recheck_key, long_on):
+    """--trial auto / <number> (or non-interactive 'ask' = auto)."""
+    if settings.trial in ("auto", "ask"):
+        return st.auto_select(cands, settings.max_kl)
+    number = int(settings.trial)
+    found = [c for c in cands if c.number == number]
+    if found:
+        return found[0]
+    trials = [t for t in st.completed(study) if t.number == number]
+    if not trials:
+        console.print(f"[red]Trial {number} not found (or not completed).[/]")
+        return None
+    chosen = st.candidate(trials[0])
+    if long_on:
+        st.recheck([chosen], modifier, refusals, 1, float("inf"), settings.judge.long_tokens,
+                   cache=cache, cache_key=recheck_key)
+    return chosen
 
 
 def build_modifier(settings: Settings, lm: LoadedModel, good_means, bad_means, good_train, bad_train,

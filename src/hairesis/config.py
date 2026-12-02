@@ -249,11 +249,25 @@ class Settings(BaseSettings):
         description="Trial to export after the search: 'ask', 'auto' (best refusals with KL <= max-kl) or a number.",
     )
     max_kl: float = Field(default=0.25, description="KL budget used by --trial auto.")
-    action: Literal["ask", "save", "none"] = "ask"
-    export: list[Literal["full", "lora"]] = Field(
-        default=["full"],
-        description="full = edited checkpoint (streaming bake); lora = PEFT adapter only (not for diode / packed experts).",
+    action: Literal["ask", "save", "upload", "none"] = Field(
+        default="ask",
+        description="ask = menu (save / upload / chat); non-interactive runs do only what is given here.",
     )
+    save_directory: str | None = Field(
+        default=None,
+        description="Folder for 'save'. Default: asked, suggesting <output-dir>/<model>-hairesis. Must be new, empty "
+        "or a previous Hairesis export (which is replaced).",
+    )
+    export_strategy: Literal["ask", "full", "lora", "both"] = Field(
+        default="ask",
+        description="full = edited checkpoint (streaming bake); lora = PEFT adapter only (not for diode; packed MoE "
+        "experts are left out); both = adapter in '<folder>-lora'. Non-interactive 'ask' means full.",
+    )
+    upload_repo_id: str | None = Field(default=None, description="Repository for 'upload' (default: asked).")
+    upload_private: bool | None = Field(
+        default=None, description="Upload as a private repository (default: asked; non-interactive: private)."
+    )
+    chat_max_new_tokens: int = Field(default=1024, ge=1, description="Answer length limit in the chat.")
 
     @classmethod
     def settings_customise_sources(

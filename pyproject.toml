@@ -24,6 +24,7 @@ dependencies = [
     "rich>=14",
     "numpy>=2",
     "psutil>=6",
+    "questionary>=2.1",  # menus (select, path completion), as in heretic
 ]
 
 [project.optional-dependencies]

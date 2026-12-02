@@ -88,7 +88,17 @@ def resolve_source(model_id: str, revision: str | None) -> Path:
     p = Path(model_id)
     if p.is_dir():
         return p
-    return Path(snapshot_download(model_id, revision=revision))
+    # The full snapshot: loading the model fetched only weights + tokenizer, but the export also
+    # ships README, LICENSE, ... Usually nothing is left to download, so no (empty) progress bars.
+    from huggingface_hub.utils import are_progress_bars_disabled, disable_progress_bars, enable_progress_bars
+
+    was_disabled = are_progress_bars_disabled()
+    disable_progress_bars()
+    try:
+        return Path(snapshot_download(model_id, revision=revision))
+    finally:
+        if not was_disabled:
+            enable_progress_bars()
 
 
 def _copy_aux_files(src: Path, dst: Path) -> None:

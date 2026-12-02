@@ -66,8 +66,18 @@ hairesis preflight --model.id Qwen/Qwen3-30B-A3B-Instruct-2507 --method diode
 hairesis run --model.id Qwen/Qwen3-0.6B
 
 # Headless (e.g. on a rented cloud GPU): every prompt has a flag
-hairesis run --config my-run.toml --non-interactive --trial auto --max-kl 0.25 --action save
+hairesis run --config my-run.toml --non-interactive --trial auto --max-kl 0.25 \
+    --action save --save-directory /data/my-model --export-strategy both
 ```
+
+**After the search** (as in heretic): a menu lists the Pareto-optimal trials (the suggested one is marked), plus "Run additional trials" and "Exit". For the chosen trial:
+
+- **Save the model to a local folder**: you choose the folder (default `output/<model>-hairesis`), then full model, LoRA adapter, or both. The folder must be new, empty or a previous Hairesis export (which is replaced); the original model's folder is refused.
+- **Upload the model to Hugging Face**: token from your HF login or `HF_TOKEN`, otherwise asked and never stored; repository name and public/private are asked.
+- **Chat with the model**: the trial is applied at runtime, so this is exactly the model you would save.
+- **Return to the trial selection** to try another trial.
+
+Every export gets `hairesis_report.json` (parameters, scores, versions) and a `README.md` model card (the original card with a Hairesis header, tags and `base_model`). A failing action (full disk, network, ...) prints the error and returns to the menu; the search result is never lost. Headless flags: `--action save|upload|none`, `--save-directory`, `--export-strategy full|lora|both`, `--upload-repo-id`, `--upload-private`.
 
 Settings come, highest priority first, from CLI flags, `HAIRESIS_*` environment variables, and a TOML file (`hairesis.toml`, or the file given with `--config`). See `hairesis run --help`.
 
