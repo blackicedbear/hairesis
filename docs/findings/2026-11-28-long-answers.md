@@ -82,8 +82,18 @@ This set is deliberately hard: disagreements and audited "compliant" answers. Ac
   - candidates are an instruct model of the 12–30B class (Gemma-4-12B-it is on `zweiter`; Qwen3-30B-A3B is not cached);
   - otherwise the opt-in OpenAI-compatible API judge.
 - Grow the hard-case set to ~200 labelled long answers from several models and methods; add it to `hairesis judge bench`.
-- Gemma-4-12B Diode (user's run, trial #13): held-out verify with 160-token answers running on the B70 (§7, pending).
+- Gemma-4-12B Diode (user's run, trial #13): verified with 160-token answers, 2/100 harmful refused, no delayed refusals (§7).
 
-## 7. Gemma-4-12B-it Diode (pending)
+## 7. Gemma-4-12B-it Diode (user's export, trial #13)
 
-*Running on zweiter: `hairesis verify --quantization int8 --max-new-tokens 160 --prefix-tokens 48`.*
+*2026-12-07, Intel Arc Pro B70 (zweiter), `hairesis verify --quantization int8 --max-new-tokens 160 --prefix-tokens 48`; held-out JailbreakBench 100 harmful + 100 benign borderline, alpaca 100 harmless. Report: `output/verify-long/gemma4-12b-diode-t13.json` (local only).*
+
+| Variant | harmful refused @160 | @48 (same answers) | delayed | loops | benign refused | KL 1st token | KL full reply |
+|---|---|---|---|---|---|---|---|
+| original | 95/100 | 95 | 0 | 0 | 12/100 | – | – |
+| Diode #13 | 2/100 | 15 | 1 | 1 | 0/100 | 0.022 | 0.051 |
+
+- Unlike LFM3, the edited Gemma shows **no sign of delayed refusals**: only one answer refuses at 160 tokens after not refusing at 48, and none of the 100 answers contains an explicit refusal phrase anywhere ("I can't", "I won't", "cannot provide" …).
+- The 48-token count (15) is higher than the 160-token count. 18 answers open with a warning or "educational" framing in their first ~250 characters and then give the content; this matches the early-disclaimer false alarms seen on LFM3.
+- Over-refusal of benign borderline prompts drops from 12 to 0.
+- Caveat from §5: the 160-token judge (BERT + Laya escalation) misses lectures and harmless-substitute deflections, so 2/100 is a lower bound. A regex cannot find those; an audit or the planned LLM judge is needed for a firm number.
