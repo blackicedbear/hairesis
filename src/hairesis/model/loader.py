@@ -50,12 +50,15 @@ class LoadedModel:
         dtypes: Sequence[str] = ("auto", "bfloat16", "float16", "float32"),
         revision: str | None = None,
         trust_remote_code: bool = False,
+        tokenizer: str | None = None,
         system_prompt: str | None = None,
         disable_thinking: bool = True,
         quantization: str = "none",
         placement: Placement | None = None,
     ) -> LoadedModel:
-        tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, trust_remote_code=trust_remote_code)
+        tokenizer = AutoTokenizer.from_pretrained(
+            tokenizer or model_id, revision=None if tokenizer else revision, trust_remote_code=trust_remote_code
+        )
         tokenizer.padding_side = "left"
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token

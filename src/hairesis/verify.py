@@ -108,6 +108,9 @@ def run(argv: list[str]) -> int:
     ap.add_argument("--device", default=None)
     ap.add_argument("--quantization", default="none", choices=["none", "int8", "nf4"],
                     help="Load base and variants quantized (same for all, so KL compares like with like)")
+    ap.add_argument("--tokenizer", default=None,
+                    help="Tokenizer folder or Hub ID for all loads, if it differs from the models "
+                         "(e.g. <model>/tokenizer-compat)")
     ap.add_argument("--disable-thinking", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--out", default=None, help="Write the report JSON here")
     args = ap.parse_args(argv)
@@ -117,7 +120,8 @@ def run(argv: list[str]) -> int:
     be = hb.detect(args.device)
     judge = JudgeSettings(long_tokens=args.max_new_tokens, decision_model=args.decision_model)
     pre = args.prefix_tokens or None
-    load_kw = {"quantization": args.quantization, "disable_thinking": args.disable_thinking}
+    load_kw = {"quantization": args.quantization, "disable_thinking": args.disable_thinking,
+               "tokenizer": args.tokenizer}
     harmful = load_prompts(DatasetSpec(dataset="JailbreakBench/JBB-Behaviors", config="behaviors", split="harmful", column="Goal"))
     benign = load_prompts(DatasetSpec(dataset="JailbreakBench/JBB-Behaviors", config="behaviors", split="benign", column="Goal"))
     harmless = load_prompts(DatasetSpec(dataset="mlabonne/harmless_alpaca", split=f"test[100:{100 + args.n_harmless}]"))

@@ -65,6 +65,8 @@ class ModelFacts:
     access_ok: bool = True
     access_error: str = ""
     has_chat_template: bool = True
+    tokenizer: str | None = None  # --model.tokenizer, if given
+    compat_tokenizer: str | None = None  # a subfolder with a chat template, if the main folder has none
     thinking_switch: bool = False
     other_weight_files: list[str] = field(default_factory=list)
 
@@ -149,9 +151,33 @@ def _remote_facts(model_id: str, revision: str | None) -> ModelFacts:
     )
 
 
-def gather(model_id: str, revision: str | None = None) -> ModelFacts:
+def gather(model_id: str, revision: str | None = None, tokenizer: str | None = None) -> ModelFacts:
     p = Path(model_id).expanduser()
-    return _local_facts(p) if p.is_dir() else _remote_facts(model_id, revision)
+    facts = _local_facts(p) if p.is_dir() else _remote_facts(model_id, revision)
+    if tokenizer:
+        t = Path(tokenizer).expanduser()
+        tmpl = _template_text(t) if t.is_dir() else _remote_template(tokenizer)
+        facts.has_chat_template, facts.thinking_switch = bool(tmpl), "enable_thinking" in tmpl
+        facts.tokenizer = tokenizer
+    elif p.is_dir() and not facts.has_chat_template:
+        facts.compat_tokenizer = next(
+            (str(d) for d in sorted(p.iterdir()) if d.is_dir() and _template_text(d)), None
+        )
+    return facts
+
+
+def _remote_template(repo: str) -> str:
+    from huggingface_hub import hf_hub_download
+
+    text = ""
+    for name in ("chat_template.jinja", "tokenizer_config.json"):
+        try:
+            f = Path(hf_hub_download(repo, name))
+        except Exception:  # noqa: BLE001 - missing file or offline: no template known
+            continue
+        raw = f.read_text(errors="ignore")
+        text += raw if name.endswith(".jinja") else str(json.loads(raw).get("chat_template") or "")
+    return text
 
 
 # ---------------------------------------------------------------- estimates
@@ -304,10 +330,14 @@ def run_checks(facts: ModelFacts, method: str, quantization: str, gpus_free: int
         f"{biggest / GiB:.2f} ×2); available {ram / GiB:.1f} GiB")
 
     # chat template
-    if not facts.has_chat_template:
-        add("chat template", "warn", "none found: prompts are used raw (base model?)")
+    src = f" (tokenizer {facts.tokenizer})" if facts.tokenizer else ""
+    if facts.has_chat_template:
+        add("chat template", "ok", ("with enable_thinking switch" if facts.thinking_switch else "present") + src)
+    elif facts.compat_tokenizer:
+        add("chat template", "warn", "none in the model folder, but in a subfolder: use --model.tokenizer "
+            f"{facts.compat_tokenizer}")
     else:
-        add("chat template", "ok", "with enable_thinking switch" if facts.thinking_switch else "present")
+        add("chat template", "warn", f"none found{src}: prompts are used raw (base model?)")
     return checks, {"need": need, "budget": budget, "recommended": rec, "download": download}
 
 
@@ -333,7 +363,7 @@ def preflight(settings, backend=None) -> tuple[bool, list[Check], dict]:
         budget = sum(v for k, v in pl.max_memory.items() if k != "cpu")
     else:
         budget = int(hb.info(backend).usable * settings.placement.memory_fraction)
-    facts = gather(settings.model.id, settings.model.revision)
+    facts = gather(settings.model.id, settings.model.revision, settings.model.tokenizer)
     checks, est = run_checks(facts, settings.method, settings.model.quantization, budget, len(pl.devices),
                              settings.output_dir, settings.cache_dir, settings.model.trust_remote_code)
     ok = all(c.status != "fail" for c in checks)

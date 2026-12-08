@@ -31,6 +31,13 @@ class ModelSettings(BaseModel):
         description="Dtypes tried in order until a test generation succeeds.",
     )
     trust_remote_code: bool = False
+    tokenizer: str | None = Field(
+        default=None,
+        description=(
+            "Tokenizer folder or Hub ID, if it differs from the model; e.g. a model's tokenizer-compat/ "
+            "subfolder with a Jinja chat template when the main folder ships the chat format as code."
+        ),
+    )
     quantization: Literal["none", "int8", "nf4"] = Field(
         default="none",
         description=(

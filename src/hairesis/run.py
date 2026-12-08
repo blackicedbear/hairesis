@@ -65,6 +65,7 @@ def run(settings: Settings) -> int:
         dtypes=settings.model.dtypes,
         revision=settings.model.revision,
         trust_remote_code=settings.model.trust_remote_code,
+        tokenizer=settings.model.tokenizer,
         system_prompt=settings.model.system_prompt,
         disable_thinking=settings.model.disable_thinking,
         quantization=settings.model.quantization,
